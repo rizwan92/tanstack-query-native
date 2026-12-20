@@ -273,4 +273,51 @@ final class ClientMethodTests: XCTestCase {
         await waitUntil { observer.isSuccess }
         XCTAssertEqual(client.isMutating(), 0)
     }
+
+    func test_B26_imperativeFetchesDefaultToNoRetry() async {
+        let clock = ManualQueryClock()
+        let client = QueryClient(clock: clock)
+        let attempts = Counter()
+        let failing = QueryOptions<Int>(queryKey: ["fail"], queryFn: { _ in
+            attempts.increment()
+            throw TestError()
+        })
+        _ = try? await client.fetchQuery(failing)
+        XCTAssertEqual(attempts.value, 1, "D13: fetchQuery defaults to retry 0")
+        await client.prefetchQuery(failing)
+        XCTAssertEqual(attempts.value, 2)
+        _ = try? await client.ensureQueryData(failing)
+        XCTAssertEqual(attempts.value, 3)
+
+        var retried = failing
+        retried.retry = 1
+        retried.retryDelay = 0
+        _ = try? await client.fetchQuery(retried)
+        XCTAssertEqual(attempts.value, 5, "explicit retry is kept")
+
+        client.setQueryDefaults(["fail"], QueryDefaults(retry: 2, retryDelay: 0))
+        _ = try? await client.fetchQuery(failing)
+        XCTAssertEqual(attempts.value, 8, "query defaults are kept")
+    }
+
+    func test_B10_mountAndUnmountAreIdempotent() async {
+        let env = TestEnv()
+        let counter = Counter()
+        let observer = QueryObserver(client: env.client, options: countingOptions(["n"], counter: counter) { $0 })
+        observer.subscribe()
+        await waitUntil { counter.value == 1 }
+        env.client.unmount()
+        env.client.unmount()
+        env.focus.setFocused(false)
+        env.focus.setFocused(true)
+        await settle()
+        XCTAssertEqual(counter.value, 1, "D08: no refetch on focus after unmount")
+        env.client.mount()
+        env.client.mount()
+        env.focus.setFocused(false)
+        env.focus.setFocused(true)
+        await waitUntil { counter.value == 2 }
+        await settle()
+        XCTAssertEqual(counter.value, 2, "mounting twice listens once")
+    }
 }

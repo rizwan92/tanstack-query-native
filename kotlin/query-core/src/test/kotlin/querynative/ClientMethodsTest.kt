@@ -168,15 +168,21 @@ class ClientMethodsTest {
     @Test
     fun B29_removeQueriesDropsEntries() = runTest {
         val client = testClient()
-        val observer = QueryObserver(client, QueryOptions(queryKeyOf("a", 1)) { "data" })
+        val api = FakeApi()
+        val observer = QueryObserver(client, QueryOptions(queryKeyOf("a", 1)) { api.get() })
         observer.subscribe()
-        runCurrent()
+        advance(100)
         client.setQueryData<String>(queryKeyOf("b")) { "other" }
+        client.setQueryData<String>(queryKeyOf("a", 2)) { "inactive" }
         client.removeQueries(QueryFilters(queryKey = queryKeyOf("a")))
         assertNull(client.getQueryData<String>(queryKeyOf("a", 1)))
+        assertNull(client.getQueryState<String>(queryKeyOf("a", 2)))
         assertEquals("other", client.getQueryData<String>(queryKeyOf("b")))
-        assertTrue(observer.result.value.isPending)
+        // D03: the observer is on a fresh pending query and the mount rule refetches it.
+        assertTrue(observer.result.value.isLoading)
         assertNull(observer.result.value.data)
+        advance(100)
+        assertEquals("v2", observer.result.value.data)
     }
 
     @Test

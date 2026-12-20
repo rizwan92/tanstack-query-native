@@ -97,6 +97,7 @@ public final class QueryCache {
             guard let typed = existing as? CachedQuery<T> else {
                 preconditionFailure("Query \(options.queryKey) holds \(Swift.type(of: existing)), not CachedQuery<\(T.self)>. One key must always hold one data type.")
             }
+            typed.fillInitialData(from: options)
             return typed
         }
         let query = CachedQuery(options: options, clock: clock, onlineManager: onlineManager, cache: self)

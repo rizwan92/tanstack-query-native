@@ -79,6 +79,37 @@ public data class QueryResult<out T>(
 ) {
     internal var owner: QueryObserver<*, *>? = null
 
+    /**
+     * Change detection (D02): every field except [dataUpdatedAt] and [errorUpdatedAt]. A new error is a different
+     * [error], so ignoring its timestamp loses nothing.
+     */
+    override fun equals(other: Any?): Boolean {
+        if (this === other) return true
+        if (other !is QueryResult<*>) return false
+        return data == other.data &&
+            error == other.error &&
+            status == other.status &&
+            fetchStatus == other.fetchStatus &&
+            failureCount == other.failureCount &&
+            failureReason == other.failureReason &&
+            isPlaceholderData == other.isPlaceholderData &&
+            isStale == other.isStale &&
+            isFetched == other.isFetched
+    }
+
+    override fun hashCode(): Int {
+        var h = data?.hashCode() ?: 0
+        h = 31 * h + (error?.hashCode() ?: 0)
+        h = 31 * h + status.hashCode()
+        h = 31 * h + fetchStatus.hashCode()
+        h = 31 * h + failureCount
+        h = 31 * h + (failureReason?.hashCode() ?: 0)
+        h = 31 * h + isPlaceholderData.hashCode()
+        h = 31 * h + isStale.hashCode()
+        h = 31 * h + isFetched.hashCode()
+        return h
+    }
+
     /** No data yet. */
     val isPending: Boolean get() = status == QueryStatus.Pending
 

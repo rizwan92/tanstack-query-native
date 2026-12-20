@@ -132,6 +132,12 @@ final class QueryCacheFetchTests: XCTestCase {
         await waitUntil { observer.result.isError }
         XCTAssertNil(observer.result.data)
         XCTAssertEqual(observer.result.error as? TestError, TestError("down"))
+        XCTAssertTrue(observer.result.isFetched)
+
+        observer.query.fetch(cancelRefetch: true)
+        XCTAssertEqual(observer.result.status, .pending, "D10: fetch start without data is pending")
+        XCTAssertNil(observer.result.error, "D10: fetch start clears the error")
+        await waitUntil { observer.result.isError }
 
         shouldFail.value = false
         await observer.refetch()
@@ -176,9 +182,23 @@ final class QueryCacheFetchTests: XCTestCase {
         XCTAssertEqual(RetryDelay.exponential.milliseconds(attempt: 0, error: TestError()), 1000)
         XCTAssertEqual(RetryDelay.exponential.milliseconds(attempt: 3, error: TestError()), 8000)
         XCTAssertEqual(RetryDelay.exponential.milliseconds(attempt: 10, error: TestError()), 30000)
-        let predicate = RetryPolicy.predicate { count, _ in count < 2 }
-        XCTAssertTrue(predicate.shouldRetry(failureCount: 1, error: TestError()))
-        XCTAssertFalse(predicate.shouldRetry(failureCount: 2, error: TestError()))
+        let seenCounts = Box<[Int]>([])
+        let attempts = Counter()
+        var predicateOptions = QueryOptions<Int>(queryKey: ["predicate"], queryFn: { _ in
+            attempts.increment()
+            throw TestError()
+        })
+        predicateOptions.retry = .predicate { count, _ in
+            seenCounts.update { $0.append(count) }
+            return count < 1
+        }
+        predicateOptions.retryDelay = 0
+        let predicateObserver = QueryObserver(client: env.client, options: predicateOptions)
+        predicateObserver.subscribe()
+        await waitUntil { predicateObserver.result.isError }
+        XCTAssertEqual(seenCounts.value, [0, 1], "D01: failures before this one, 0 on the first")
+        XCTAssertEqual(attempts.value, 2)
+        XCTAssertEqual(predicateObserver.result.failureCount, 2)
     }
 
     func test_B08_staleByTimeOrInvalidation() async {
@@ -328,5 +348,35 @@ final class QueryCacheFetchTests: XCTestCase {
         _ = await refetch.value
         XCTAssertEqual(observer.result.data, 2)
         XCTAssertFalse(observer.result.isRefetching)
+    }
+
+    func test_B12_pollingOnlyWhileFocused() async {
+        let env = TestEnv()
+        let counter = Counter()
+        var options = countingOptions(["poll"], counter: counter, staleTime: .infinite) { $0 }
+        options.refetchInterval = .milliseconds(1000)
+        options.refetchOnFocus = .never
+        let observer = QueryObserver(client: env.client, options: options)
+        observer.subscribe()
+        await waitUntil { counter.value == 1 }
+        env.focus.setFocused(false)
+        await env.advance(3000)
+        await settle()
+        XCTAssertEqual(counter.value, 1, "D06: no polling in the background")
+        env.focus.setFocused(true)
+        await env.advance(1000)
+        await waitUntil { counter.value == 2 }
+    }
+
+    func test_B04_setQueryDataCountsAsFetched() async {
+        let env = TestEnv()
+        var options = QueryOptions<Int>(queryKey: ["n"], queryFn: { _ in 1 })
+        options.enabled = false
+        let observer = QueryObserver(client: env.client, options: options)
+        observer.subscribe()
+        XCTAssertFalse(observer.result.isFetched)
+        env.client.setQueryData(["n"], 5)
+        XCTAssertTrue(observer.result.isFetched, "D04: setQueryData counts")
+        XCTAssertEqual(env.client.getQueryState(["n"], as: Int.self)?.dataUpdateCount, 1)
     }
 }

@@ -70,9 +70,9 @@ public class Query<T : Any> internal constructor(
     private fun setOptionsLocked(newOptions: ResolvedQueryOptions<T>) {
         options = newOptions
         if (newOptions.gcTime > gcTime) gcTime = newOptions.gcTime
-        // initialData fills a query that has none (SPEC §4), not only at creation.
+        // initialData fills any query that has no data and is not fetching (D11).
         val s = mutableState.value
-        if (s.data == null && s.status == QueryStatus.Pending && current == null && newOptions.initialData != null) {
+        if (s.data == null && current == null && newOptions.initialData != null) {
             mutableState.value = initialStateOf(newOptions)
         }
     }

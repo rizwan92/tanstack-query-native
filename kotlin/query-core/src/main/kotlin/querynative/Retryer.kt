@@ -32,7 +32,7 @@ internal suspend fun <T> runWithRetry(
             // Our own cancellation ends the run; a CancellationException thrown by the function itself
             // (for example a timeout) while we are still active is an ordinary failure.
             if (e is CancellationException && !currentCoroutineContext().isActive) throw e
-            val again = retry.shouldRetry(failures, e)
+            val again = e !is MissingQueryFunctionException && retry.shouldRetry(failures, e)
             failures++
             onFail(failures, e)
             if (!again) throw e

@@ -114,7 +114,7 @@ enum RetryRunner {
                 if Task.isCancelled || error is CancellationError { throw CancellationError() }
                 failures += 1
                 onFailure(failures, error)
-                guard retry.shouldRetry(failureCount: failures, error: error) else { throw error }
+                guard retry.shouldRetry(failureCount: failures - 1, error: error) else { throw error }
                 let delay = retryDelay.milliseconds(attempt: failures - 1, error: error)
                 if delay > 0 { try await clock.sleep(milliseconds: delay) }
             }

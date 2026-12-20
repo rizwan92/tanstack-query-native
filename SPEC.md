@@ -196,7 +196,48 @@ State: `status` (`idle`, `pending`, `success`, `error`), `data`, `error`, `varia
   mutation functions are `@Sendable async throws` and run off the main actor. Data types are `Sendable`.
   Strict concurrency (Swift 6 language mode) with no warnings.
 
-## 10. Not in v0.1 (planned)
+## 10. Settled details
+
+Where §1–§9 left room, both libraries do this (TanStack's behaviour unless a reason is given).
+
+- D01 **Retry counting.** `retry = n` means n retries (n + 1 attempts). The predicate gets
+  `failureCount` = failures before this one (0 on the first failure). `retryDelay(attempt)` is 0-based.
+  `failureCount`/`failureReason` in the state update after every failed attempt, the last one included.
+- D02 **Change detection (B04).** An observer emits only when its result changes, comparing every field
+  except `dataUpdatedAt` (and `errorUpdatedAt` when the error is the same). Data compares with `==`
+  (Swift: when the runtime type is `Equatable`; otherwise every write counts as a change). A refetch
+  that returns equal data emits for the `fetchStatus` change only.
+- D03 **Removed query (B29).** Observers of a removed query attach to a fresh query (initialData or
+  `pending`) and apply the mount rule, so an enabled observer refetches.
+- D04 **`isFetched`** = data or an error was written at least once (`dataUpdateCount > 0 || errorUpdateCount > 0`);
+  `setQueryData` counts.
+- D05 **Mutation order.** option `onMutate` → function → option `onSuccess`/`onError` → option
+  `onSettled` → state becomes `success`/`error` → per-call `onSuccess`/`onError` → per-call `onSettled`.
+  `onMutate` runs at once, before waiting for the scope or the network. A throwing option hook sends the
+  mutation down the error path (a throwing `onMutate` gives a nil context). A throwing per-call hook is
+  ignored (it never crashes the app).
+- D06 **Polling (B12)** runs only while the app is focused and the query has an enabled observer.
+- D07 **`gcTime`.** A query keeps the largest `gcTime` it has been given. If it expires during a fetch,
+  removal waits until the fetch ends.
+- D08 **Managers.** The client listens to its focus and online managers from creation; `mount()` and
+  `unmount()` are idempotent (start/stop listening).
+- D09 **Missing query function** is a query error (`missingQueryFunction`), not a crash.
+- D10 **Fetch start without data** sets `status = pending` and clears the error; with data the status is kept.
+- D11 **`initialData`** fills any query that has no data and is not fetching.
+- D12 **Infinite paging (B37).** `fetchNextPage()`/`fetchPreviousPage()` do nothing while any fetch of the
+  query runs (paused included) or before the first page exists.
+- D13 **Imperative fetches.** `fetchQuery`, `prefetchQuery` and `ensureQueryData` default to `retry = 0`
+  unless the options or query defaults set it.
+- D14 **Cancel (B16, B17).** Cancelling keeps the current data (writes made during the fetch survive).
+  `cancelRefetch` also cancels a first load; callers waiting on a cancelled fetch get the replacing
+  fetch's result, or a cancellation error if there is none.
+- D15 **Type mismatch.** Using one key with two data types is a programmer error (crash). `getQueryData`
+  with the wrong type returns null/nil.
+- D16 **`select`** is passed to the observer (`watch`, `QueryObserver`, `rememberQuery`, `@Query`), not
+  stored in `QueryOptions`. Infinite queries have no `select` in v0.1.
+- D17 **Placeholder data** reports `status = success` (`isPending = false`, `isPlaceholderData = true`).
+
+## 11. Not in v0.1 (planned)
 
 Persistence (`dehydrate`/`hydrate`, persisted paused mutations), `useQueries`/combine, suspense-style
 APIs, devtools, query cancellation on unsubscribe (opt-in), structural sharing of partial objects.

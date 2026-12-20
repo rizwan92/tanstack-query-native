@@ -141,5 +141,14 @@ class InfiniteQueryTest {
         advance(10)
         assertEquals(2, api.calls)
         assertEquals(listOf("p0.v1", "p1.v1"), observer.result.value.pages)
+
+        // D12: nothing happens before the first page exists.
+        val idle = InfiniteQueryObserver(client, options(api).copy(queryKey = queryKeyOf("idle"), enabled = false))
+        idle.subscribe()
+        idle.fetchNextPage()
+        idle.fetchPreviousPage()
+        advance(10)
+        assertEquals(2, api.calls)
+        assertTrue(idle.result.value.pages.isEmpty())
     }
 }

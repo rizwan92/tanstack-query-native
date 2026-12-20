@@ -103,7 +103,8 @@ public final class QueryClient {
         mutationDefaults.first { $0.key == prefixKey }?.defaults
     }
 
-    func resolve<T: Sendable>(_ options: QueryOptions<T>) -> ResolvedQueryOptions<T> {
+    /// `imperative`: `fetchQuery`-style calls default to `retry = 0` (D13).
+    func resolve<T: Sendable>(_ options: QueryOptions<T>, imperative: Bool = false) -> ResolvedQueryOptions<T> {
         let layers = [defaultOptions.queries]
             + queryDefaults.filter { options.queryKey.starts(with: $0.key) }.map(\.defaults)
             + [options.overrides]
@@ -131,7 +132,7 @@ public final class QueryClient {
             enabled: pick(\.enabled) ?? true,
             staleTime: pick(\.staleTime) ?? .zero,
             gcTime: pick(\.gcTime) ?? .minutes(5),
-            retry: pick(\.retry) ?? 3,
+            retry: pick(\.retry) ?? (imperative ? 0 : 3),
             retryDelay: pick(\.retryDelay) ?? .exponential,
             refetchOnMount: pick(\.refetchOnMount) ?? .ifStale,
             refetchOnFocus: pick(\.refetchOnFocus) ?? .ifStale,
@@ -211,8 +212,9 @@ public final class QueryClient {
     }
 
     /// Returns cached data if fresh, else fetches (deduplicated) and returns it or throws (B26).
+    /// Retries default to 0 unless the options or defaults set `retry` (D13).
     public func fetchQuery<T: Sendable>(_ options: QueryOptions<T>) async throws -> T {
-        let resolved = resolve(options)
+        let resolved = resolve(options, imperative: true)
         let query = queryCache.build(resolved)
         if let data = query.state.data, !query.isStale(staleTime: resolved.staleTime) {
             return data
@@ -227,7 +229,7 @@ public final class QueryClient {
 
     /// Returns cached data if any (fresh or stale), else fetches.
     public func ensureQueryData<T: Sendable>(_ options: QueryOptions<T>) async throws -> T {
-        let resolved = resolve(options)
+        let resolved = resolve(options, imperative: true)
         let query = queryCache.build(resolved)
         if let data = query.state.data { return data }
         return try await query.fetch(options: resolved).value

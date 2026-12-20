@@ -2,6 +2,7 @@ package querynative
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -100,18 +101,24 @@ class QueryBehaviourTest {
     @Test
     fun B04_equalResultsDoNotEmitAgain() = runTest {
         val client = testClient()
-        val api = FakeApi()
-        val emissions = record(client.watch(options(api, staleTime = Duration.INFINITE)))
+        val emissions = record(client.watch(QueryOptions(key, staleTime = Duration.INFINITE) { delay(100); "same" }))
         advance(100)
         val count = emissions.size
-        assertEquals("v1", emissions.last().data)
+        assertEquals("same", emissions.last().data)
 
-        client.setQueryData<String>(key) { "v1" } // same data, same time: same result
+        advance(500)
+        client.setQueryData<String>(key) { "same" } // equal data, later time: dataUpdatedAt is ignored (D02)
         client.setQueryData<String>(queryKeyOf("other")) { "x" } // another key
         assertEquals(count, emissions.size)
 
-        client.setQueryData<String>(key) { "v2" }
-        assertEquals(count + 1, emissions.size)
+        // A refetch with equal data emits only for the fetchStatus change: fetching, then idle.
+        launch { client.refetchQueries() }
+        advance(100)
+        assertEquals(listOf(FetchStatus.Fetching, FetchStatus.Idle), emissions.drop(count).map { it.fetchStatus })
+        assertEquals("same", emissions.last().data)
+
+        client.setQueryData<String>(key) { "changed" }
+        assertEquals(count + 3, emissions.size)
     }
 
     // ---- fetch, status and staleness ----

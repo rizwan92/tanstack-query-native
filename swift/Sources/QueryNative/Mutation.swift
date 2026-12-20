@@ -84,12 +84,12 @@ public struct MutationOptions<Data: Sendable, Variables: Sendable, Context: Send
     public var mutationFn: (@Sendable (Variables) async throws -> Data)?
     /// Runs before the function; its return value becomes `context` (optimistic update).
     public var onMutate: (@MainActor @Sendable (Variables) async throws -> Context)?
-    /// Runs after success, before the mutation reports `success`.
-    public var onSuccess: (@MainActor @Sendable (Data, Variables, Context?) async -> Void)?
+    /// Runs after success, before the mutation reports `success`. Throwing sends the mutation down the error path.
+    public var onSuccess: (@MainActor @Sendable (Data, Variables, Context?) async throws -> Void)?
     /// Runs after failure (rollback with `context`).
-    public var onError: (@MainActor @Sendable (any Error, Variables, Context?) async -> Void)?
-    /// Runs after `onSuccess` or `onError`.
-    public var onSettled: (@MainActor @Sendable (Data?, (any Error)?, Variables, Context?) async -> Void)?
+    public var onError: (@MainActor @Sendable (any Error, Variables, Context?) async throws -> Void)?
+    /// Runs after `onSuccess` or `onError`. Throwing after success sends the mutation down the error path.
+    public var onSettled: (@MainActor @Sendable (Data?, (any Error)?, Variables, Context?) async throws -> Void)?
     /// Retries. Default 0.
     public var retry: RetryPolicy?
     /// Wait before each retry. Default exponential.
@@ -106,9 +106,9 @@ public struct MutationOptions<Data: Sendable, Variables: Sendable, Context: Send
         mutationKey: QueryKey? = nil,
         mutationFn: (@Sendable (Variables) async throws -> Data)? = nil,
         onMutate: (@MainActor @Sendable (Variables) async throws -> Context)? = nil,
-        onSuccess: (@MainActor @Sendable (Data, Variables, Context?) async -> Void)? = nil,
-        onError: (@MainActor @Sendable (any Error, Variables, Context?) async -> Void)? = nil,
-        onSettled: (@MainActor @Sendable (Data?, (any Error)?, Variables, Context?) async -> Void)? = nil,
+        onSuccess: (@MainActor @Sendable (Data, Variables, Context?) async throws -> Void)? = nil,
+        onError: (@MainActor @Sendable (any Error, Variables, Context?) async throws -> Void)? = nil,
+        onSettled: (@MainActor @Sendable (Data?, (any Error)?, Variables, Context?) async throws -> Void)? = nil,
         retry: RetryPolicy? = nil,
         retryDelay: RetryDelay? = nil,
         networkMode: NetworkMode? = nil,
@@ -134,9 +134,9 @@ extension MutationOptions where Context == Void {
     public init(
         mutationKey: QueryKey? = nil,
         mutationFn: (@Sendable (Variables) async throws -> Data)? = nil,
-        onSuccess: (@MainActor @Sendable (Data, Variables, Context?) async -> Void)? = nil,
-        onError: (@MainActor @Sendable (any Error, Variables, Context?) async -> Void)? = nil,
-        onSettled: (@MainActor @Sendable (Data?, (any Error)?, Variables, Context?) async -> Void)? = nil,
+        onSuccess: (@MainActor @Sendable (Data, Variables, Context?) async throws -> Void)? = nil,
+        onError: (@MainActor @Sendable (any Error, Variables, Context?) async throws -> Void)? = nil,
+        onSettled: (@MainActor @Sendable (Data?, (any Error)?, Variables, Context?) async throws -> Void)? = nil,
         retry: RetryPolicy? = nil,
         retryDelay: RetryDelay? = nil,
         networkMode: NetworkMode? = nil,
@@ -314,8 +314,8 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
                 },
                 attempt: { try await fn(variables) }
             )
-            await options.onSuccess?(data, variables, context)
-            await options.onSettled?(data, nil, variables, context)
+            try await options.onSuccess?(data, variables, context)
+            try await options.onSettled?(data, nil, variables, context)
             var s = state
             s.status = .success
             s.data = data
@@ -327,8 +327,8 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
             finish()
             return data
         } catch {
-            await options.onError?(error, variables, context)
-            await options.onSettled?(nil, error, variables, context)
+            try? await options.onError?(error, variables, context)
+            try? await options.onSettled?(nil, error, variables, context)
             var s = state
             s.status = .error
             s.error = error

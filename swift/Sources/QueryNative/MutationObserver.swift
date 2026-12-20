@@ -53,12 +53,13 @@ public final class MutationObserver<Data: Sendable, Variables: Sendable, Context
     public var isPaused: Bool { state.isPaused }
 
     /// Fire and forget. Option hooks run for every call; these per-call callbacks run after them,
-    /// and only if this is still the observer's latest call (B44). Errors are only reported.
+    /// and only if this is still the observer's latest call (B44). Errors are only reported; a throwing
+    /// per-call callback is ignored.
     public func mutate(
         _ variables: Variables,
-        onSuccess: (@MainActor (Data, Variables, Context?) -> Void)? = nil,
-        onError: (@MainActor (any Error, Variables, Context?) -> Void)? = nil,
-        onSettled: (@MainActor (Data?, (any Error)?, Variables, Context?) -> Void)? = nil
+        onSuccess: (@MainActor (Data, Variables, Context?) throws -> Void)? = nil,
+        onError: (@MainActor (any Error, Variables, Context?) throws -> Void)? = nil,
+        onSettled: (@MainActor (Data?, (any Error)?, Variables, Context?) throws -> Void)? = nil
     ) {
         let mutation = start()
         Task {
@@ -66,13 +67,13 @@ public final class MutationObserver<Data: Sendable, Variables: Sendable, Context
                 let data = try await mutation.execute(variables)
                 guard self.current === mutation else { return }
                 let context = mutation.state.context
-                onSuccess?(data, variables, context)
-                onSettled?(data, nil, variables, context)
+                try? onSuccess?(data, variables, context)
+                try? onSettled?(data, nil, variables, context)
             } catch {
                 guard self.current === mutation else { return }
                 let context = mutation.state.context
-                onError?(error, variables, context)
-                onSettled?(nil, error, variables, context)
+                try? onError?(error, variables, context)
+                try? onSettled?(nil, error, variables, context)
             }
         }
     }

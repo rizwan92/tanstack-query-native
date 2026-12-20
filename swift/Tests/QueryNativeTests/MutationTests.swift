@@ -272,4 +272,50 @@ final class MutationTests: XCTestCase {
         XCTAssertTrue(observer.isIdle)
         XCTAssertNil(observer.error)
     }
+
+    func test_B38_stateFlipsBetweenOptionAndPerCallHooks() async {
+        let env = TestEnv()
+        let statuses = Recorder<String>()
+        let holder = Box<MutationObserver<Int, Int, Void>?>(nil)
+        let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(
+            mutationFn: { $0 },
+            onSuccess: { _, _, _ in statuses.append("option.onSuccess \(holder.value!.status)") },
+            onSettled: { _, _, _, _ in statuses.append("option.onSettled \(holder.value!.status)") }
+        ))
+        holder.value = observer
+        observer.mutate(
+            1,
+            onSuccess: { _, _, _ in statuses.append("call.onSuccess \(observer.status)") },
+            onSettled: { _, _, _, _ in statuses.append("call.onSettled \(observer.status)") }
+        )
+        await waitUntil { statuses.count == 4 }
+        XCTAssertEqual(statuses.values, [
+            "option.onSuccess pending", "option.onSettled pending", "call.onSuccess success", "call.onSettled success",
+        ], "D05: option hooks finish before the state flips; per-call hooks run after")
+    }
+
+    func test_B38_throwingOptionHookTakesErrorPath() async {
+        let env = TestEnv()
+        let log = Recorder<String>()
+        let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(
+            mutationFn: { $0 },
+            onSuccess: { _, _, _ in throw TestError("hook") },
+            onError: { error, _, _ in log.append("onError \((error as? TestError)?.message ?? "?")") },
+            onSettled: { data, _, _, _ in log.append("onSettled \(data.map(String.init) ?? "nil")") }
+        ))
+        do {
+            try await observer.mutateAsync(1)
+            XCTFail("must throw")
+        } catch {
+            XCTAssertEqual(error as? TestError, TestError("hook"))
+        }
+        XCTAssertEqual(log.values, ["onError hook", "onSettled nil"])
+        XCTAssertTrue(observer.isError)
+
+        let plain = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(mutationFn: { $0 }))
+        let after = Recorder<Int>()
+        plain.mutate(2, onSuccess: { _, _, _ in throw TestError("ignored") }, onSettled: { data, _, _, _ in after.append(data ?? 0) })
+        await waitUntil { after.count == 1 }
+        XCTAssertTrue(plain.isSuccess, "a throwing per-call hook is ignored")
+    }
 }

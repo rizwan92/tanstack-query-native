@@ -56,6 +56,7 @@ final class LifetimeObserverTests: XCTestCase {
         XCTAssertTrue(observer.result.isFetching)
         await env.client.cancelQueries(["n"])
         XCTAssertEqual(observer.result.data, 1)
+        XCTAssertEqual(observer.result.dataUpdatedAt, env.clock.now())
         XCTAssertEqual(observer.result.status, .success)
         XCTAssertEqual(observer.result.fetchStatus, .idle)
         XCTAssertNil(observer.result.error)
@@ -278,5 +279,77 @@ final class LifetimeObserverTests: XCTestCase {
         wrongType.subscribe()
         await waitUntil { wrongType.result.isError }
         XCTAssertTrue(wrongType.result.error is QueryError)
+    }
+
+    func test_B14_queryKeepsLargestGcTime() async {
+        let env = TestEnv()
+        let make = { (gc: Int64) in
+            QueryOptions<Int>(queryKey: ["gc"], queryFn: { _ in 1 }, staleTime: .infinite, gcTime: .milliseconds(gc))
+        }
+        let long = QueryObserver(client: env.client, options: make(10_000))
+        let short = QueryObserver(client: env.client, options: make(1000))
+        let a = long.subscribe()
+        let b = short.subscribe()
+        await waitUntil { long.result.isSuccess }
+        a.cancel()
+        b.cancel()
+        await env.advance(1000)
+        XCTAssertNotNil(env.client.queryCache.find(["gc"]), "D07: the later, smaller gcTime does not win")
+        await env.advance(9000)
+        XCTAssertNil(env.client.queryCache.find(["gc"]))
+    }
+
+    func test_B16_writesDuringFetchSurviveCancel() async {
+        let env = TestEnv()
+        let latch = Latch()
+        env.client.setQueryData(["n"], 1)
+        let observer = QueryObserver(client: env.client, options: QueryOptions<Int>(queryKey: ["n"], queryFn: { _ in
+            try await latch.wait()
+            return 2
+        }))
+        observer.subscribe()
+        await waitUntil { latch.waiterCount == 1 }
+        env.client.setQueryData(["n"], 5)
+        await env.client.cancelQueries(["n"])
+        XCTAssertEqual(observer.result.data, 5, "D14: cancelling keeps the current data")
+        XCTAssertEqual(observer.result.fetchStatus, .idle)
+        XCTAssertEqual(observer.result.status, .success)
+        latch.open()
+    }
+
+    func test_B17_cancelRefetchCancelsFirstLoad() async throws {
+        let env = TestEnv()
+        let counter = Counter()
+        let latch = Latch()
+        let options = QueryOptions<Int>(queryKey: ["first"], queryFn: { _ in
+            let n = counter.increment()
+            try await latch.wait()
+            return n
+        })
+        let query = env.client.queryCache.build(env.client.resolve(options))
+        let first = query.fetch()
+        await waitUntil { counter.value == 1 }
+        let second = query.fetch(cancelRefetch: true)
+        await waitUntil { counter.value == 2 }
+        latch.open()
+        let firstValue = try await first.value
+        let secondValue = try await second.value
+        XCTAssertEqual(firstValue, 2, "D14: waiting callers get the replacing fetch's result")
+        XCTAssertEqual(secondValue, 2)
+    }
+
+    func test_B19_initialDataFillsExistingEmptyQuery() async {
+        let env = TestEnv()
+        var disabled = QueryOptions<Int>(queryKey: ["n"], queryFn: { _ in 9 })
+        disabled.enabled = false
+        let empty = QueryObserver(client: env.client, options: disabled)
+        empty.subscribe()
+        XCTAssertTrue(empty.result.isPending)
+        var withInitial = disabled
+        withInitial.initialData = 3
+        let second = QueryObserver(client: env.client, options: withInitial)
+        second.subscribe()
+        XCTAssertEqual(second.result.data, 3, "D11: initialData fills an existing query with no data")
+        XCTAssertEqual(empty.result.data, 3)
     }
 }

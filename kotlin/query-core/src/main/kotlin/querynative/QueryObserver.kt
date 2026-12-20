@@ -162,7 +162,10 @@ public class QueryObserver<T : Any, R>(
             query = client.buildQuery(resolved)
             Triple(query, resolved, subscribed)
         }
-        if (isSubscribed) fresh.addObserver(this, opts)
+        if (isSubscribed) {
+            fresh.addObserver(this, opts)
+            if (shouldFetchOnMount(fresh, opts)) fresh.fetch(opts) // D03: apply the mount rule
+        }
         recompute()
     }
 

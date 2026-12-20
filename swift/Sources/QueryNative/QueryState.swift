@@ -42,8 +42,10 @@ public struct QueryState<T: Sendable>: Sendable {
     public var isInvalidated: Bool = false
     /// Infinite queries: the direction of the running fetch, or of the last failed fetch.
     public var fetchDirection: FetchDirection?
-    /// Number of finished fetches (success or error).
-    public var fetchCount: Int = 0
+    /// Number of data writes (successful fetches and `setQueryData`; not `initialData`).
+    public var dataUpdateCount: Int = 0
+    /// Number of error writes.
+    public var errorUpdateCount: Int = 0
 
     /// Creates an empty (pending, idle) state.
     public init() {}
@@ -71,7 +73,7 @@ public struct QueryResult<T: Sendable>: Sendable {
     public let isPlaceholderData: Bool
     /// True when the data is stale for this observer's `staleTime` (computed when the result was made).
     public let isStale: Bool
-    /// True after at least one fetch finished.
+    /// True once data or an error has been written (`setQueryData` counts).
     public let isFetched: Bool
     /// True after `invalidateQueries` until the next data write.
     public let isInvalidated: Bool
@@ -131,13 +133,21 @@ public struct QueryResult<T: Sendable>: Sendable {
         await refetchAction?(cancelRefetch)
     }
 
-    /// Equality used for emission (B04): everything except `dataUpdatedAt` and the refetch action;
+    private func sameError(as other: QueryResult<T>) -> Bool {
+        switch (error, other.error) {
+        case (nil, nil): return true
+        case let (l?, r?): return dynamicEquals(l, r) || errorUpdatedAt == other.errorUpdatedAt
+        default: return false
+        }
+    }
+
+    /// Equality used for emission (B04, D02): everything except `dataUpdatedAt` (and `errorUpdatedAt` for an
+    /// equal error) and the refetch action;
     /// `data` compares with `==` when its runtime type is `Equatable`, otherwise always "changed".
     func hasSameContent(as other: QueryResult<T>) -> Bool {
         status == other.status
             && fetchStatus == other.fetchStatus
-            && errorUpdatedAt == other.errorUpdatedAt
-            && (error == nil) == (other.error == nil)
+            && sameError(as: other)
             && failureCount == other.failureCount
             && (failureReason == nil) == (other.failureReason == nil)
             && isPlaceholderData == other.isPlaceholderData

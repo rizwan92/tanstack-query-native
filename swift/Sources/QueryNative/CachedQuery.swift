@@ -141,8 +141,11 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         if observers.isEmpty { scheduleGc() }
     }
 
-    func setOptions(_ options: ResolvedQueryOptions<T>) {
-        self.options = options
+    /// Adopts new options, keeping the largest `gcTime` seen (D07).
+    func setOptions(_ newOptions: ResolvedQueryOptions<T>) {
+        var merged = newOptions
+        merged.gcTime = max(newOptions.gcTime, options.gcTime)
+        options = merged
     }
 
     private var orderedObservers: [any QueryObserverHandle] {
@@ -164,7 +167,7 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         cancelRefetch: Bool = false,
         direction: FetchDirection? = nil
     ) -> Task<T, any Error> {
-        if let newOptions { options = newOptions }
+        if let newOptions { setOptions(newOptions) }
         var replaced: Int?
         if let running = currentFetch {
             if cancelRefetch {
@@ -183,6 +186,10 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         newState.fetchStatus = canFetch(networkMode: opts.networkMode) ? .fetching : .paused
         newState.failureCount = 0
         newState.failureReason = nil
+        if newState.data == nil {
+            newState.status = .pending
+            newState.error = nil
+        }
         newState.fetchDirection = direction
         setState(newState)
         let context = FetchContext(queryKey: queryKey, data: state.data, direction: direction)
@@ -258,7 +265,7 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         s.failureCount = 0
         s.failureReason = nil
         s.fetchDirection = nil
-        s.fetchCount += 1
+        s.dataUpdateCount += 1
         setState(s)
         if observers.isEmpty { scheduleGc() }
     }
@@ -272,14 +279,20 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         s.status = .error
         s.fetchStatus = .idle
         s.failureReason = error
-        s.fetchCount += 1
+        s.errorUpdateCount += 1
         setState(s)
         if observers.isEmpty { scheduleGc() }
     }
 
     private func revert() {
         currentFetch = nil
-        var s = revertState ?? state
+        var s = state
+        if let revert = revertState, revert.dataUpdateCount == state.dataUpdateCount, revert.data != nil {
+            s = revert
+        } else {
+            s.failureCount = 0
+            s.failureReason = nil
+        }
         revertState = nil
         s.fetchStatus = .idle
         setState(s)
@@ -306,6 +319,18 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         s.status = .success
         s.error = nil
         s.isInvalidated = false
+        s.dataUpdateCount += 1
+        setState(s)
+    }
+
+    /// D11: `initialData` fills a query that has no data and is not fetching.
+    func fillInitialData(from options: ResolvedQueryOptions<T>) {
+        guard let initial = options.initialData, state.data == nil, state.fetchStatus == .idle else { return }
+        var s = state
+        s.data = initial
+        s.dataUpdatedAt = options.initialDataUpdatedAt ?? clock.now()
+        s.status = .success
+        s.error = nil
         setState(s)
     }
 

@@ -202,18 +202,19 @@ internal class ResolvedQueryOptions<T : Any>(
         val DEFAULT_GC_TIME: Duration = 5.minutes
 
         @Suppress("UNCHECKED_CAST")
-        fun <T : Any> from(options: QueryOptions<T>, defaults: QueryDefaults): ResolvedQueryOptions<T> {
+        fun <T : Any> from(options: QueryOptions<T>, defaults: QueryDefaults, imperative: Boolean = false): ResolvedQueryOptions<T> {
             val merged = defaults.mergedWith(options.asDefaults())
             val key = options.queryKey
             val fn: suspend (QueryFunctionContext) -> T = (merged.queryFn as (suspend (QueryFunctionContext) -> T)?)
-                ?: { throw IllegalStateException("No queryFn for key $key: pass one or use setQueryDefaults") }
+                ?: { throw MissingQueryFunctionException(key) }
             return ResolvedQueryOptions(
                 queryKey = key,
                 queryFn = fn,
                 staleTime = merged.staleTime ?: Duration.ZERO,
                 gcTime = merged.gcTime ?: DEFAULT_GC_TIME,
                 enabled = merged.enabled ?: true,
-                retry = merged.retry ?: RetryPolicy.times(3),
+                // D13: fetchQuery/prefetchQuery/ensureQueryData do not retry unless told to.
+                retry = merged.retry ?: if (imperative) RetryPolicy.Never else RetryPolicy.times(3),
                 retryDelay = merged.retryDelay ?: RetryDelay.Exponential,
                 refetchOnMount = merged.refetchOnMount ?: RefetchMode.IfStale,
                 refetchOnFocus = merged.refetchOnFocus ?: RefetchMode.IfStale,
@@ -227,6 +228,12 @@ internal class ResolvedQueryOptions<T : Any>(
         }
     }
 }
+
+/** The query has no `queryFn`, neither in its options nor in matching defaults (D09). It becomes the query error. */
+public class MissingQueryFunctionException(
+    /** Key of the query without a function. */
+    public val queryKey: QueryKey,
+) : IllegalStateException("No queryFn for key $queryKey: pass one or use setQueryDefaults")
 
 /** True when [state]'s data is stale for [staleTime] at [now] (SPEC B08). */
 internal fun isStaleByTime(state: QueryState<*>, staleTime: Duration, now: Long): Boolean {

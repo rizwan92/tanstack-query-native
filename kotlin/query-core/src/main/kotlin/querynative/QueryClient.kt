@@ -21,8 +21,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 /**
  * The server-state cache: holds every query and mutation, runs fetches and timers in [scope], and is safe to
- * call from any thread (SPEC §8–§9). One client per app is the normal use; call [mount] to follow focus and
- * network (the Compose `QueryClientProvider` does it for you).
+ * call from any thread (SPEC §8–§9). One client per app is the normal use. It follows focus and network from
+ * creation (D08); [unmount] stops that.
  */
 public class QueryClient(
     /** Client-wide defaults. */
@@ -44,8 +44,11 @@ public class QueryClient(
     private val mutationDefaults = CopyOnWriteArrayList<Pair<QueryKey, MutationOptions<*, *, *>>>()
     private val changes = MutableStateFlow(0L)
     private val resumeTick = MutableStateFlow(0L)
-    private var mountCount = 0
     private var managerHandles: List<DisposableHandle> = emptyList()
+
+    init {
+        mount()
+    }
 
     // ---- internals shared with Query, observers and mutations ----
 
@@ -53,12 +56,12 @@ public class QueryClient(
 
     internal fun canFetch(mode: NetworkMode): Boolean = mode == NetworkMode.Always || onlineManager.isOnline
 
-    internal fun <T : Any> resolve(options: QueryOptions<T>): ResolvedQueryOptions<T> {
+    internal fun <T : Any> resolve(options: QueryOptions<T>, imperative: Boolean = false): ResolvedQueryOptions<T> {
         var merged = defaultOptions.queries
         for ((prefix, defaults) in queryDefaults) {
             if (options.queryKey.startsWith(prefix)) merged = merged.mergedWith(defaults)
         }
-        return ResolvedQueryOptions.from(options, merged)
+        return ResolvedQueryOptions.from(options, merged, imperative)
     }
 
     @Suppress("UNCHECKED_CAST")
@@ -187,25 +190,45 @@ public class QueryClient(
 
     // ---- reading and writing the cache ----
 
-    /** Cached data for [queryKey], or null; never fetches (B24). */
-    @Suppress("UNCHECKED_CAST")
-    public fun <T : Any> getQueryData(queryKey: QueryKey): T? = queryFor(queryKey)?.state?.value?.data as T?
+    /** Cached data for [queryKey] without a type check, or null; never fetches. */
+    public fun queryData(queryKey: QueryKey): Any? = queryFor(queryKey)?.state?.value?.data
 
-    /** Cached state for [queryKey], or null. */
-    @Suppress("UNCHECKED_CAST")
-    public fun <T : Any> getQueryState(queryKey: QueryKey): QueryState<T>? =
-        queryFor(queryKey)?.state?.value as QueryState<T>?
+    /** Cached state for [queryKey] without a type check, or null. */
+    public fun queryState(queryKey: QueryKey): QueryState<*>? = queryFor(queryKey)?.state?.value
 
     /**
-     * Writes data now (B25): creates the query if missing; [updater] gets the old data; returning null leaves
-     * the query unchanged. Returns the data now in the cache.
+     * Writes [data] now without a type check (B25): creates the query if missing. Prefer [setQueryData]; one key
+     * with two data types is a programmer error (D15).
      */
     @Suppress("UNCHECKED_CAST")
-    public fun <T : Any> setQueryData(queryKey: QueryKey, updatedAt: Long? = null, updater: (T?) -> T?): T? {
-        val existing = queryFor(queryKey) as Query<T>?
-        val next = updater(existing?.state?.value?.data) ?: return existing?.state?.value?.data
-        val query = existing ?: buildQuery(resolve(QueryOptions<T>(queryKey)))
-        query.setData(next, updatedAt ?: clock.now())
+    public fun writeQueryData(queryKey: QueryKey, data: Any, updatedAt: Long? = null) {
+        val query = (queryFor(queryKey) ?: buildQuery(resolve(QueryOptions<Any>(queryKey)))) as Query<Any>
+        query.setData(data, updatedAt ?: clock.now())
+    }
+
+    /** Cached data for [queryKey], or null when missing or of another type (B24, D15); never fetches. */
+    public inline fun <reified T : Any> getQueryData(queryKey: QueryKey): T? = queryData(queryKey) as? T
+
+    /** Cached state for [queryKey], or null when missing or when its data is of another type (D15). */
+    @Suppress("UNCHECKED_CAST")
+    public inline fun <reified T : Any> getQueryState(queryKey: QueryKey): QueryState<T>? {
+        val state = queryState(queryKey) ?: return null
+        if (state.data != null && state.data !is T) return null
+        return state as QueryState<T>
+    }
+
+    /**
+     * Writes data now (B25): creates the query if missing; [updater] gets the old data (null when missing or of
+     * another type, D15); returning null leaves the query unchanged. Returns the data now in the cache.
+     */
+    public inline fun <reified T : Any> setQueryData(
+        queryKey: QueryKey,
+        updatedAt: Long? = null,
+        updater: (T?) -> T?,
+    ): T? {
+        val old = queryData(queryKey) as? T
+        val next = updater(old) ?: return old
+        writeQueryData(queryKey, next, updatedAt)
         return next
     }
 
@@ -215,9 +238,9 @@ public class QueryClient(
         return all.filter(filters::matches)
     }
 
-    /** Returns cached data if fresh, else fetches (deduplicated) and returns it or throws (B26). */
+    /** Returns cached data if fresh, else fetches (deduplicated) and returns it or throws (B26). No retry by default (D13). */
     public suspend fun <T : Any> fetchQuery(options: QueryOptions<T>): T {
-        val resolved = resolve(options)
+        val resolved = resolve(options, imperative = true)
         val query = buildQuery(resolved)
         val s = query.state.value
         val data = s.data
@@ -235,8 +258,8 @@ public class QueryClient(
     }
 
     /** Cached data if any (fresh or not), else fetches it. */
-    public suspend fun <T : Any> ensureQueryData(options: QueryOptions<T>): T =
-        getQueryData(options.queryKey) ?: fetchQuery(options)
+    public suspend inline fun <reified T : Any> ensureQueryData(options: QueryOptions<T>): T =
+        getQueryData<T>(options.queryKey) ?: fetchQuery(options)
 
     /** Loads the first page of an infinite query if not fresh; returns the data. */
     public suspend fun <TPage : Any, TParam> fetchInfiniteQuery(
@@ -355,10 +378,10 @@ public class QueryClient(
 
     // ---- focus and network ----
 
-    /** Starts following focus and network: refetch on focus/reconnect (B10). Counted; pair with [unmount]. */
+    /** Starts following focus and network: refetch on focus/reconnect (B10). Already on from creation; idempotent (D08). */
     public fun mount() {
         synchronized(lock) {
-            if (mountCount++ > 0) return
+            if (managerHandles.isNotEmpty()) return
             managerHandles = listOf(
                 focusManager.addListener { focused -> if (focused) onTrigger { it.onFocus() } },
                 onlineManager.addListener { online -> if (online) onTrigger { it.onReconnect() } },
@@ -366,12 +389,9 @@ public class QueryClient(
         }
     }
 
-    /** Stops following focus and network once every [mount] is matched. */
+    /** Stops following focus and network; idempotent. [mount] starts again. */
     public fun unmount() {
-        val handles = synchronized(lock) {
-            if (mountCount == 0 || --mountCount > 0) return
-            managerHandles.also { managerHandles = emptyList() }
-        }
+        val handles = synchronized(lock) { managerHandles.also { managerHandles = emptyList() } }
         handles.forEach { it.dispose() }
     }
 

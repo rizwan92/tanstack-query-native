@@ -1,5 +1,6 @@
 package querynative
 
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -174,12 +175,12 @@ public data class InfiniteQueryResult<TPage : Any, TParam>(
     /** A full background refetch (not a page fetch) is running. */
     val isRefetching: Boolean get() = query.isRefetching && !isFetchingNextPage && !isFetchingPreviousPage
 
-    /** Loads the next page; ignored while a fetch runs (B37). */
+    /** Loads the next page; ignored while a fetch runs or before the first page exists (B37, D12). */
     public fun fetchNextPage() {
         owner?.fetchNextPage()
     }
 
-    /** Loads the previous page; ignored while a fetch runs. */
+    /** Loads the previous page; ignored while a fetch runs or before the first page exists. */
     public fun fetchPreviousPage() {
         owner?.fetchPreviousPage()
     }
@@ -219,26 +220,32 @@ public class InfiniteQueryObserver<TPage : Any, TParam>(
         base.setOptions(options.toQueryOptions())
     }
 
-    /** Loads the next page; ignored while a fetch runs (B37). */
+    /** Loads the next page; ignored while a fetch runs or before the first page exists (B37, D12). */
     public fun fetchNextPage() {
-        if (!base.currentQuery.isFetchRunning) base.fetch(FetchDirection.Forward, cancelRefetch = false)
+        fetchPage(FetchDirection.Forward)
     }
 
     /** Loads the next page and waits for it. */
     public suspend fun fetchNextPageAsync(): InfiniteQueryResult<TPage, TParam> {
-        if (!base.currentQuery.isFetchRunning) base.fetch(FetchDirection.Forward, cancelRefetch = false).join()
+        fetchPage(FetchDirection.Forward)?.join()
         return result.value
     }
 
-    /** Loads the previous page; ignored while a fetch runs. */
+    /** Loads the previous page; ignored while a fetch runs or before the first page exists. */
     public fun fetchPreviousPage() {
-        if (!base.currentQuery.isFetchRunning) base.fetch(FetchDirection.Backward, cancelRefetch = false)
+        fetchPage(FetchDirection.Backward)
     }
 
     /** Loads the previous page and waits for it. */
     public suspend fun fetchPreviousPageAsync(): InfiniteQueryResult<TPage, TParam> {
-        if (!base.currentQuery.isFetchRunning) base.fetch(FetchDirection.Backward, cancelRefetch = false).join()
+        fetchPage(FetchDirection.Backward)?.join()
         return result.value
+    }
+
+    private fun fetchPage(direction: FetchDirection): Deferred<*>? {
+        val query = base.currentQuery
+        if (query.isFetchRunning || query.state.value.data == null) return null
+        return base.fetch(direction, cancelRefetch = false)
     }
 
     /** Refetches every loaded page. */

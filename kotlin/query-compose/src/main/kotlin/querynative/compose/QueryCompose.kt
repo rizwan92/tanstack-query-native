@@ -2,7 +2,6 @@ package querynative.compose
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.SideEffect
@@ -33,13 +32,12 @@ public val LocalQueryClient: ProvidableCompositionLocal<QueryClient> = staticCom
     error("No QueryClient: wrap your content in QueryClientProvider(client) { ... }")
 }
 
-/** Provides [client] to [content] and mounts it (focus and reconnect refetching) while in composition. */
+/**
+ * Provides [client] to [content]. The client already follows focus and network from creation (D08); leaving
+ * composition does not stop it, because the client is usually shared by the whole app.
+ */
 @Composable
 public fun QueryClientProvider(client: QueryClient, content: @Composable () -> Unit) {
-    DisposableEffect(client) {
-        client.mount()
-        onDispose { client.unmount() }
-    }
     CompositionLocalProvider(LocalQueryClient provides client, content = content)
 }
 

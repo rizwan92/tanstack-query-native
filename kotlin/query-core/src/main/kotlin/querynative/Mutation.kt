@@ -2,6 +2,8 @@ package querynative
 
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -269,15 +271,25 @@ public class MutationObserver<TData, TVariables, TContext>(
             if (error is CancellationException) throw error
             if (!isLatest(mutation)) return@launch
             val context = mutation.state.value.context
+            // D05: a throwing per-call hook is ignored; it never crashes through the scope.
             if (error == null) {
                 @Suppress("UNCHECKED_CAST")
                 val data = outcome.getOrNull() as TData
-                onSuccess?.invoke(data, variables, context)
-                onSettled?.invoke(data, null, variables, context)
+                runHook { onSuccess?.invoke(data, variables, context) }
+                runHook { onSettled?.invoke(data, null, variables, context) }
             } else {
-                onError?.invoke(error, variables, context)
-                onSettled?.invoke(null, error, variables, context)
+                runHook { onError?.invoke(error, variables, context) }
+                runHook { onSettled?.invoke(null, error, variables, context) }
             }
+        }
+    }
+
+    private suspend fun runHook(hook: suspend () -> Unit) {
+        try {
+            hook()
+        } catch (e: Throwable) {
+            currentCoroutineContext().ensureActive()
+            if (e !is Exception) throw e
         }
     }
 

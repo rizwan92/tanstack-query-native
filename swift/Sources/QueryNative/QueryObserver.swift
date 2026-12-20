@@ -166,7 +166,7 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
             while !Task.isCancelled {
                 do { try await clock.sleep(milliseconds: ms) } catch { return }
                 guard let self else { return }
-                self.query.fetch(options: self.resolved)
+                if self.client.focusManager.isFocused { self.query.fetch(options: self.resolved) }
             }
         }
     }
@@ -209,7 +209,7 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
             fetchStatus: fetchStatus,
             isPlaceholderData: isPlaceholder,
             isStale: query.isStale(staleTime: resolved.staleTime),
-            isFetched: state.fetchCount > 0,
+            isFetched: state.dataUpdateCount > 0 || state.errorUpdateCount > 0,
             isInvalidated: state.isInvalidated,
             fetchDirection: state.fetchDirection,
             refetchAction: { [weak self] cancelRefetch in

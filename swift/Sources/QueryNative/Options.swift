@@ -4,7 +4,7 @@ import Foundation
 public enum RetryPolicy: Sendable, ExpressibleByIntegerLiteral {
     /// Retry up to this many times (0 = no retry).
     case count(Int)
-    /// Retry while the predicate returns true. `failureCount` counts failures so far, including this one (1 on the first failure).
+    /// Retry while the predicate returns true. `failureCount` = failures before this one (0 on the first failure).
     case predicate(@Sendable (_ failureCount: Int, _ error: any Error) -> Bool)
 
     /// No retry.
@@ -13,9 +13,10 @@ public enum RetryPolicy: Sendable, ExpressibleByIntegerLiteral {
     /// Creates `.count(value)` from an integer literal.
     public init(integerLiteral value: Int) { self = .count(value) }
 
+    /// `failureCount` = failures before this one (0 on the first failure).
     func shouldRetry(failureCount: Int, error: any Error) -> Bool {
         switch self {
-        case .count(let max): failureCount <= max
+        case .count(let max): failureCount < max
         case .predicate(let predicate): predicate(failureCount, error)
         }
     }
