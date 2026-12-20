@@ -49,7 +49,7 @@ class RqUsePrefetchTest {
         val states = mutableListOf<QueryResult<String>>()
         rule.setContent {
             QueryClientProvider(client) {
-                rememberPrefetchQuery(prefetchOptions)
+                PrefetchQuery(prefetchOptions)
                 val result by rememberQuery(childOptions)
                 Record(states, result)
             }
@@ -79,7 +79,7 @@ class RqUsePrefetchTest {
         val states = mutableListOf<QueryResult<String>>()
         rule.setContent {
             QueryClientProvider(client) {
-                rememberPrefetchQuery(options)
+                PrefetchQuery(options)
                 val result by rememberQuery(options)
                 Record(states, result)
             }
@@ -111,7 +111,7 @@ class RqUsePrefetchTest {
         val states = mutableListOf<QueryResult<String>>()
         rule.setContent {
             QueryClientProvider(client) {
-                rememberPrefetchQuery(options)
+                PrefetchQuery(options)
                 val result by rememberQuery(options)
                 Record(states, result)
             }
@@ -134,7 +134,7 @@ class RqUsePrefetchTest {
         val results = arrayOfNulls<QueryResult<String>>(3)
         rule.setContent {
             QueryClientProvider(client) {
-                options.forEach { rememberPrefetchQuery(it) }
+                options.forEach { PrefetchQuery(it) }
                 options.forEachIndexed { i, o ->
                     val result by rememberQuery(o)
                     results[i] = result
@@ -171,7 +171,7 @@ class RqUsePrefetchTest {
         val states = mutableListOf<InfiniteQueryResult<String, Int>>()
         rule.setContent {
             QueryClientProvider(client) {
-                rememberPrefetchInfiniteQuery(options.copy(pages = pagesData.size))
+                PrefetchInfiniteQuery(options.copy(pages = pagesData.size))
                 val result by rememberInfiniteQuery(options)
                 Record(states, result)
             }
@@ -203,7 +203,7 @@ class RqUsePrefetchTest {
         val states = mutableListOf<InfiniteQueryResult<String, Int>>()
         rule.setContent {
             QueryClientProvider(client) {
-                rememberPrefetchInfiniteQuery(options)
+                PrefetchInfiniteQuery(options)
                 val result by rememberInfiniteQuery(options)
                 Record(states, result)
             }

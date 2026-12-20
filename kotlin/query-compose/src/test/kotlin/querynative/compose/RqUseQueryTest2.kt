@@ -597,7 +597,7 @@ class RqUseQueryTest2 {
 
     // TanStack: should only call the query hash function once each render
     @Test
-    @Ignore("adapter bug: queryKeyHashFn runs about twice per frame (getOptimisticResult and setOptions each resolve the options)")
+    @Ignore("core: queryKeyHashFn runs about twice per frame; QueryObserver should reuse resolved options for the same options instance")
     fun RQ_useQuery_111_hashFunctionCalledOncePerRender() {
         val client = env.client()
         var hashes = 0
@@ -998,7 +998,7 @@ class RqUseQueryTest2 {
                     },
                 )
                 // A synchronous write in the first composition, before the observer subscribes.
-                remember { client.writeQueryData(key, 1) }
+                remember { client.writeQueryData(key, 1).let { true } }
                 Record(states, r)
             }
         }

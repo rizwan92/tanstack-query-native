@@ -10,7 +10,6 @@ import androidx.compose.ui.test.onNodeWithText
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.junit.Ignore
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -166,10 +165,6 @@ class RqUseMutationTest {
 
     // TanStack: should call cache callbacks when unmounted
     // Per-call hooks must not run once the composable left (TanStack runs them only while the observer has listeners).
-    @Ignore(
-        "adapter bug: per-call mutate hooks still run after rememberMutation left composition; " +
-            "core MutationObserver.mutate only checks isLatest, and the adapter's onDispose only unsubscribes",
-    )
     @Test
     fun RQ_useMutation_40_perCallHooksSkippedAfterUnmount() {
         val client = env.client()

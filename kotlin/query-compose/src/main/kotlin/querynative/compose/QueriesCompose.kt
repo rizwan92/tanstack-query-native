@@ -1,16 +1,9 @@
 package querynative.compose
 
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.lifecycle.Lifecycle
-import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.repeatOnLifecycle
-import kotlinx.coroutines.awaitCancellation
 import querynative.QueriesItem
 import querynative.QueriesObserver
 import querynative.QueryClient
@@ -29,20 +22,10 @@ public fun <R> rememberQueries(
 ): State<R> {
     val observer = remember(client) { QueriesObserver(client, queries, combine) }
     SideEffect { observer.setQueries(queries, combine) }
-    val lifecycleOwner = LocalLifecycleOwner.current
-    LaunchedEffect(observer, lifecycleOwner) {
-        lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            val handle = observer.subscribe { }
-            try {
-                awaitCancellation()
-            } finally {
-                handle.dispose()
-            }
-        }
-    }
-    observer.result.collectAsStateWithLifecycle(lifecycleOwner = lifecycleOwner).value
     // As in rememberQuery: show the optimistic results for this frame's list (TanStack `useQueries`).
-    return rememberUpdatedState(observer.getOptimisticResult(queries, combine).combined())
+    return observeWhileStarted(observer, observer.result, attach = { observer.subscribe { }::dispose }) {
+        observer.getOptimisticResult(queries, combine).combined()
+    }
 }
 
 /** Like [rememberQueries] without combine: the list of entry results, in order. */

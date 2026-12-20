@@ -2,7 +2,6 @@ package querynative.compose
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.State
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -41,7 +40,7 @@ public fun rememberIsMutating(
 
 /**
  * [select] applied to every mutation matching [filters], in creation order, kept up to date (TanStack
- * `useMutationState`, W3-06). The newest [select] is used; it re-runs when a matching mutation changes.
+ * `useMutationState`, W3-06). It is read again on every frame with the newest [select]; an equal list keeps its instance.
  */
 @Composable
 public fun <R> rememberMutationState(
@@ -49,9 +48,14 @@ public fun <R> rememberMutationState(
     client: QueryClient = LocalQueryClient.current,
     select: (Mutation<*, *, *>) -> R,
 ): State<List<R>> {
-    val latestSelect by rememberUpdatedState(select)
-    val flow = remember(client, filters) { client.watchMutationState(filters) { latestSelect(it) } }
-    return flow.collectAsStateWithLifecycle(initialValue = client.mutationState(filters, select))
+    // The flow only signals changes; like TanStack, the list is read again on every frame (a new select or a silent
+    // change is seen) and an equal list keeps its previous instance.
+    val changes = remember(client, filters) { client.watchMutationState(filters) { it.state.value } }
+    changes.collectAsStateWithLifecycle(initialValue = emptyList()).value
+    val next = client.mutationState(filters, select)
+    val held = remember { Held<List<R>>() }
+    val shown = held.value?.takeIf { it == next } ?: next.also { held.value = it }
+    return rememberUpdatedState(shown)
 }
 
 /** [rememberMutationState] returning each mutation's state. */
@@ -67,27 +71,25 @@ public fun rememberMutationState(
  * The fetch starts before this function returns, so children composed in the same frame join it.
  */
 @Composable
-public fun <T : Any> rememberPrefetchQuery(
+public fun <T : Any> PrefetchQuery(
     options: QueryOptions<T>,
     client: QueryClient = LocalQueryClient.current,
 ) {
     remember(client, options.queryKey) {
-        if (client.queryState(options.queryKey) == null) {
-            client.scope.launch(start = CoroutineStart.UNDISPATCHED) { client.prefetchQuery(options) }
-        }
+        if (client.queryState(options.queryKey) != null) return@remember null
+        client.scope.launch(start = CoroutineStart.UNDISPATCHED) { client.prefetchQuery(options) }
     }
 }
 
-/** [rememberPrefetchQuery] for an infinite query (TanStack `usePrefetchInfiniteQuery`); `pages` loads more than one. */
+/** [PrefetchQuery] for an infinite query (TanStack `usePrefetchInfiniteQuery`); `pages` loads more than one. */
 @Composable
-public fun <TPage : Any, TParam> rememberPrefetchInfiniteQuery(
+public fun <TPage : Any, TParam> PrefetchInfiniteQuery(
     options: InfiniteQueryOptions<TPage, TParam>,
     client: QueryClient = LocalQueryClient.current,
 ) {
     remember(client, options.queryKey) {
-        if (client.queryState(options.queryKey) == null) {
-            client.scope.launch(start = CoroutineStart.UNDISPATCHED) { client.prefetchInfiniteQuery(options) }
-        }
+        if (client.queryState(options.queryKey) != null) return@remember null
+        client.scope.launch(start = CoroutineStart.UNDISPATCHED) { client.prefetchInfiniteQuery(options) }
     }
 }
 
@@ -95,3 +97,8 @@ public fun <TPage : Any, TParam> rememberPrefetchInfiniteQuery(
 @Composable
 public fun rememberIsRestoring(client: QueryClient = LocalQueryClient.current): State<Boolean> =
     client.isRestoring.collectAsStateWithLifecycle()
+
+/** The last value shown by a composable, kept across frames. */
+private class Held<V> {
+    var value: V? = null
+}

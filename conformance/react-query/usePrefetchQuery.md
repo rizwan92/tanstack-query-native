@@ -2,7 +2,7 @@
 
 Source: `usePrefetchQuery.test.tsx` @ TanStack Query commit `40991b1`. Total 6 tests: ADAPTER 4, CORE 0, N/A 2, MISSING 0.
 
-Suspense is N/A on native; rows are ADAPTER where the prefetch-on-composition part ports to `rememberPrefetchQuery` plus `rememberQuery`.
+Suspense is N/A on native; rows are ADAPTER where the prefetch-on-composition part ports to `PrefetchQuery` plus `rememberQuery`.
 
 | # | title | Class | Ref | Note |
 |---|---|---|---|---|

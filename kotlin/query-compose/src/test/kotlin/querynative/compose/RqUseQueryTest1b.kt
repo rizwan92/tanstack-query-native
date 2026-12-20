@@ -11,7 +11,6 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.junit.Ignore
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -332,10 +331,6 @@ class RqUseQueryTest1b {
     }
 
     // TanStack: should batch re-renders
-    @Ignore(
-        "adapter bug: rememberQuery recomposes whenever the delivered StateFlow changes, even when the optimistic " +
-            "result it shows is unchanged; two queries on one key render [fetching, fetching (identical), success]",
-    )
     @Test
     fun RQ_useQuery_46_batchesRecompositions() {
         val client = env.client()

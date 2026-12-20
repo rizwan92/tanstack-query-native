@@ -7,7 +7,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.junit4.createComposeRule
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import org.junit.Ignore
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -188,7 +187,6 @@ class RqUseMutationStateTest {
     }
 
     // TanStack: useMutationState › should update when select changes without a cache update
-    @Ignore("adapter bug: rememberMutationState re-reads only when the client's change counter moves, not on recomposition (new select ignored)")
     @Test
     fun RQ_useMutationState_8_updatesWhenSelectChanges() {
         val client = env.client()
@@ -211,7 +209,6 @@ class RqUseMutationStateTest {
     // TanStack: useMutationState › should recompute %s results on rerender with stable filters and select
     // The meta change is made the only public way: an observer's new options reach its pending mutation. Like
     // TanStack, this sends no change to the client, so only a rerender can pick it up.
-    @Ignore("adapter bug: rememberMutationState re-reads only when the client's change counter moves, not on recomposition (silent meta change missed)")
     @Test
     fun RQ_useMutationState_9_recomputesOnRerenderWithStableInputs() {
         val client = env.client()
@@ -245,7 +242,6 @@ class RqUseMutationStateTest {
     }
 
     // TanStack: useMutationState › should render selector results that cannot be structurally shared
-    @Ignore("adapter bug: rememberMutationState re-reads only when the client's change counter moves, not on recomposition (select capturing new state ignored)")
     @Test
     fun RQ_useMutationState_10_rendersNonShareableSelectResults() {
         val client = env.client()

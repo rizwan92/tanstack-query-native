@@ -2,7 +2,7 @@
 
 Source: `usePrefetchInfiniteQuery.test.tsx` @ TanStack Query commit `40991b1`. Total 3 tests: ADAPTER 2, CORE 0, N/A 1, MISSING 0.
 
-Suspense is N/A on native; rows are ADAPTER where the prefetch part ports to `rememberPrefetchInfiniteQuery` plus `rememberInfiniteQuery`.
+Suspense is N/A on native; rows are ADAPTER where the prefetch part ports to `PrefetchInfiniteQuery` plus `rememberInfiniteQuery`.
 
 | # | title | Class | Ref | Note |
 |---|---|---|---|---|
