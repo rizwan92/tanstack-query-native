@@ -39,6 +39,51 @@ public class QueryKey(vararg parts: Any?) {
 /** Builds a [QueryKey] from its parts. */
 public fun queryKeyOf(vararg parts: Any?): QueryKey = QueryKey(*parts)
 
+/**
+ * The default [Query.queryHash] of [queryKey] (W2-14): a stable JSON-like string where map entries are sorted by
+ * key, e.g. `["todos",{"done":false,"page":1}]`. Equal keys give equal hashes.
+ */
+public fun hashQueryKey(queryKey: QueryKey): String = buildString { appendHash(queryKey.parts) }
+
+private fun StringBuilder.appendHash(part: Any?) {
+    when (part) {
+        null -> append("null")
+        is String -> appendJsonString(part)
+        is List<*> -> {
+            append('[')
+            part.forEachIndexed { i, item ->
+                if (i > 0) append(',')
+                appendHash(item)
+            }
+            append(']')
+        }
+        is Map<*, *> -> {
+            append('{')
+            part.entries.sortedBy { it.key as String }.forEachIndexed { i, (k, v) ->
+                if (i > 0) append(',')
+                appendJsonString(k as String)
+                append(':')
+                appendHash(v)
+            }
+            append('}')
+        }
+        else -> append(part.toString())
+    }
+}
+
+private fun StringBuilder.appendJsonString(value: String) {
+    append('"')
+    for (c in value) {
+        when {
+            c == '"' -> append("\\\"")
+            c == '\\' -> append("\\\\")
+            c < ' ' -> append("\\u").append(c.code.toString(16).padStart(4, '0'))
+            else -> append(c)
+        }
+    }
+    append('"')
+}
+
 /** D18: [filter] is a deep partial of [value]. */
 internal fun partialMatch(value: Any?, filter: Any?): Boolean = when {
     value == filter -> true

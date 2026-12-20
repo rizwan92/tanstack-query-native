@@ -65,25 +65,36 @@ public struct QueryFilters: Sendable {
 @MainActor
 @Observable
 public final class QueryCache {
-    private var entries: [QueryKey: any ManagedQuery] = [:]
+    private var entries: [String: any ManagedQuery] = [:]
     @ObservationIgnored private let listeners = ListenerSet<Void>()
     @ObservationIgnored let clock: any QueryClock
+    @ObservationIgnored let focusManager: FocusManager
     @ObservationIgnored let onlineManager: OnlineManager
+    @ObservationIgnored weak var client: QueryClient?
 
-    init(clock: any QueryClock, onlineManager: OnlineManager) {
+    init(clock: any QueryClock, focusManager: FocusManager, onlineManager: OnlineManager) {
         self.clock = clock
+        self.focusManager = focusManager
         self.onlineManager = onlineManager
     }
 
     /// Every cached query.
     public var queries: [any AnyQuery] { Array(entries.values) }
 
-    /// The query with exactly this key, if cached.
-    public func find(_ key: QueryKey) -> (any AnyQuery)? { entries[key] }
+    /// The hash of `key` under the client's `queryKeyHashFn` defaults (W2-14).
+    func hash(_ key: QueryKey) -> String {
+        client?.queryHash(for: key) ?? key.hash
+    }
+
+    /// The query with exactly this key (hashed with the matching `queryKeyHashFn` default), if cached.
+    public func find(_ key: QueryKey) -> (any AnyQuery)? { entries[hash(key)] }
+
+    /// The query with this hash, if cached (W2-14).
+    public func find(queryHash: String) -> (any AnyQuery)? { entries[queryHash] }
 
     /// The typed query with exactly this key, if cached with data type `T`.
     public func query<T: Sendable>(_ key: QueryKey, as type: T.Type = T.self) -> CachedQuery<T>? {
-        entries[key] as? CachedQuery<T>
+        entries[hash(key)] as? CachedQuery<T>
     }
 
     /// Calls `listener` after any query is added, removed or changed.
@@ -93,23 +104,25 @@ public final class QueryCache {
     }
 
     func build<T: Sendable>(_ options: ResolvedQueryOptions<T>) -> CachedQuery<T> {
-        if let existing = entries[options.queryKey] {
+        if let existing = entries[options.queryHash] {
             guard let typed = existing as? CachedQuery<T> else {
                 preconditionFailure("Query \(options.queryKey) holds \(Swift.type(of: existing)), not CachedQuery<\(T.self)>. One key must always hold one data type.")
             }
             typed.fillInitialData(from: options)
             return typed
         }
-        let query = CachedQuery(options: options, clock: clock, onlineManager: onlineManager, cache: self)
-        entries[options.queryKey] = query
+        let query = CachedQuery(
+            options: options, clock: clock, focusManager: focusManager, onlineManager: onlineManager, cache: self
+        )
+        entries[options.queryHash] = query
         query.scheduleGc()
         notify()
         return query
     }
 
     func remove(_ query: any ManagedQuery) {
-        guard let existing = entries[query.queryKey], existing === query else { return }
-        entries[query.queryKey] = nil
+        guard let existing = entries[query.queryHash], existing === query else { return }
+        entries[query.queryHash] = nil
         notify()
         query.destroy()
     }

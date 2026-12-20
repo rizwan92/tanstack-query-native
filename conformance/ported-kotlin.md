@@ -164,3 +164,133 @@ utils #61 → TQ_utils_61_appendWithMaxZeroKeepsEverything
 utils #65 → TQ_utils_65_prependKeepsTheFirstMaxWhenAlreadyOverMax
 utils #66 → TQ_utils_66_prependWithMaxZeroKeepsEverything
 utils #71 → TQ_utils_71_nestedMapKeyOrderDoesNotMatter
+
+## Wave 2
+
+FEATURE rows that needed SPEC §12 options (W2-01…W2-16). The W2 items have their own tests in `Wave2Test.kt`.
+
+hydration #20 → SKIPPED: needs Wave 5 hydration
+hydration #21 → SKIPPED: needs Wave 5 hydration
+infiniteQueryObserver #1 → SKIPPED: needs select on infinite queries (D16, not in SPEC §12)
+infiniteQueryObserver #2 → TQ_infiniteQueryObserver_2_metaIsPassedToTheQueryFn (select part not ported: D16)
+mutation #11 → TQ_mutation_11_retryWaitsWhileUnfocused
+mutationObserver #8 → SKIPPED: needs Wave 3 mutation cache that keeps finished mutations
+mutationObserver #9 → SKIPPED: needs Wave 3 mutation cache that keeps finished mutations
+mutationObserver #10 → SKIPPED: needs Wave 3 mutation cache that keeps finished mutations
+mutationObserver #11 → TQ_mutationObserver_11_newMetaReachesAPendingMutation
+queriesObserver #16 → SKIPPED: needs Wave 4 QueriesObserver
+queriesObserver #17 → SKIPPED: needs Wave 4 QueriesObserver
+queriesObserver #18 → SKIPPED: needs Wave 4 QueriesObserver
+queriesObserver #19 → SKIPPED: needs Wave 4 QueriesObserver
+queriesObserver #20 → SKIPPED: needs Wave 4 QueriesObserver
+query #4 → TQ_query_4_retryContinuesAfterFocusComesBack
+query #26 → TQ_query_26_metaIsStoredOnTheQuery
+query #27 → TQ_query_27_metaIsReplacedByLaterOptions
+query #28 → TQ_query_28_metaComesFromQueryDefaults
+query #29 → TQ_query_29_metaIsInTheQueryFunctionContext
+query #40 → TQ_query_40_initialDataUpdatedAtFunctionIsCalled
+query #48 → TQ_query_48_throwingStructuralSharingFailsTheFetch
+query #52 → TQ_query_52_initialDataFunctionIsCalledOnce
+queryCache #13 → TQ_queryCache_13_queryHashIsComputedFromTheKey
+queryCache #14 → SKIPPED: needs Wave 3 QueryCache.build with a queryHash option
+queryClient #11 → SKIPPED: needs Wave 5 persister
+queryClient #13 → SKIPPED: needs Wave 5 persister
+queryClient #16 → TQ_queryClient_16_setQueryDataUsesTheDefaultKeyHashFunction
+queryClient #24 → TQ_queryClient_24_structuralSharingFalseKeepsTheNewInstance
+queryClient #25 → TQ_queryClient_25_customStructuralSharingFunction
+queryClient #40 → TQ_queryClient_40_staticReturnsCachedData
+queryClient #41 → SKIPPED: kept difference D30: null is never data
+queryClient #42 → TQ_queryClient_42_staticWithoutDataFetchesOnce
+queryClient #43 → TQ_queryClient_43_staticWithInitialDataDoesNotFetch
+queryClient #44 → TQ_queryClient_44_staticCanBeRevalidatedByACallWithStaleTimeZero
+queryClient #48 → TQ_queryClient_48_infiniteStaticReturnsCachedData
+queryClient #49 → TQ_queryClient_49_infiniteStaticWithoutDataFetchesTheFirstPage
+queryClient #56 → TQ_queryClient_56_fetchQueryReadsStaticDataEvenWhenInvalidated
+queryClient #61 → TQ_queryClient_61_fetchQueryPassesNewMetaEachCall
+queryClient #66 → TQ_queryClient_66_fetchQueryIgnoresAnEnabledCallback
+queryClient #67 → TQ_queryClient_67_disabledFetchQueryFetchesAndAppliesSelect
+queryClient #69 → TQ_queryClient_69_skipTokenWithoutCachedDataThrows
+queryClient #70 → TQ_queryClient_70_skipTokenReturnsCachedStaticData
+queryClient #71 → TQ_queryClient_71_skipTokenAndEnabledFalseReturnCachedData
+queryClient #72 → TQ_queryClient_72_skipTokenWithNoCachedDataThrows
+queryClient #73 → TQ_queryClient_73_enabledCallbackReturningFalseStillFetches
+queryClient #74 → TQ_queryClient_74_enabledCallbackReturningTrueFetchesStaleData
+queryClient #75 → TQ_queryClient_75_staticIsReadFromCacheEvenWhenInvalidated
+queryClient #80 → TQ_queryClient_80_staleTimeFunctionIsEvaluatedOnce
+queryClient #81 → TQ_queryClient_81_queryPassesNewMetaEachCall
+queryClient #84 → TQ_queryClient_84_selectIsAppliedToFreshCachedData
+queryClient #85 → TQ_queryClient_85_selectIsAppliedToFetchedData
+queryClient #91 → TQ_queryClient_91_infiniteFetchesWhenDisabledAndAppliesSelect
+queryClient #92 → TQ_queryClient_92_infiniteSkipTokenReturnsCachedData
+queryClient #93 → TQ_queryClient_93_infiniteSkipTokenWithoutCachedDataThrows
+queryClient #94 → TQ_queryClient_94_infiniteSkipTokenWithNoCachedDataThrows
+queryClient #95 → TQ_queryClient_95_infiniteStaleTimeFunctionRefetchesWhenStale
+queryClient #96 → TQ_queryClient_96_infiniteStaticIsReadFromCacheEvenWhenInvalidated
+queryClient #97 → TQ_queryClient_97_selectIsAppliedToInfiniteData
+queryClient #126 → TQ_queryClient_126_refetchQueriesThrowsWithThrowOnError
+queryClient #128 → TQ_queryClient_128_pausedQueryWithThrowOnErrorClearedSilently
+queryClient #130 → TQ_queryClient_130_refetchQueriesSkipsStaticQueries
+queryClient #137 → TQ_queryClient_137_invalidateAllSkipsInactiveSkipTokenQueries
+queryClient #140 → TQ_queryClient_140_invalidateRefetchesStaticQueriesWithoutData
+queryClient #141 → TQ_queryClient_141_invalidateDoesNotRefetchStaticQueries
+queryClient #142 → TQ_queryClient_142_resetRefetchesActiveStaticQueries
+queryClient #143 → TQ_queryClient_143_resetToInitialDataDoesNotRefetchStaticQueries
+queryObserver #1 → TQ_queryObserver_1_throwingSelectIsAnErrorAndSelectsAgainWhenItsInputComesBack
+queryObserver #9 → TQ_queryObserver_9_enabledCallbackTurnedOnAfterUnsubscribeIsNotRefetched
+queryObserver #10 → TQ_queryObserver_10_enabledCallbackTurnedOnWhileObservedIsRefetchedAsActive
+queryObserver #11 → TQ_queryObserver_11_enabledCallbackValueDecidesActiveOrInactive
+queryObserver #19 → TQ_queryObserver_19_selectDoesNotRunAgainWhenDataAndSelectorAreUnchanged
+queryObserver #20 → TQ_queryObserver_20_selectDoesNotRunAgainWhenRefetchedDataIsEqual
+queryObserver #21 → TQ_queryObserver_21_cachedSelectErrorKeepsTheResultStable
+queryObserver #22 → TQ_queryObserver_22_throwingSelectorKeepsTheResultInError
+queryObserver #23 → TQ_queryObserver_23_throwingSelectorOnPlaceholderIsNotPlaceholderData
+queryObserver #24 → TQ_queryObserver_24_throwingSelectorKeepsTheLastSelectedData
+queryObserver #25 → TQ_queryObserver_25_selectErrorDoesNotLeakIntoAnotherQuery
+queryObserver #26 → TQ_queryObserver_26_selectErrorDoesNotLeakThroughThePlaceholderPath
+queryObserver #27 → TQ_queryObserver_27_resetClearsTheSelectError
+queryObserver #30 → TQ_queryObserver_30_disabledByCallbackDoesNotFetchOnSubscribe
+queryObserver #37 → TQ_queryObserver_37_refetchesAtTheIntervalReturnedByAFunction
+queryObserver #38 → TQ_queryObserver_38_refetchIntervalFunctionGetsTheQuery
+queryObserver #45 → TQ_queryObserver_45_refetchWithThrowOnErrorThrows
+queryObserver #49 → TQ_queryObserver_49_placeholderGetsThePreviousQueryWithSelect
+queryObserver #51 → TQ_queryObserver_51_stableSelectIsNotRerunForPreviousDataPlaceholder
+queryObserver #56 → TQ_queryObserver_56_staleTimeAsAFunctionOfTheQuery
+queryObserver #57 → TQ_queryObserver_57_staticQueriesAreNotStale
+queryObserver #61 → TQ_queryObserver_61_refetchOnFocusFunctionReturningTrueRefetchesStaleData
+queryObserver #62 → TQ_queryObserver_62_refetchOnFocusFunctionReturningFalseDoesNotRefetch
+queryObserver #63 → TQ_queryObserver_63_refetchOnFocusFunctionReturningAlwaysRefetchesFreshData
+queryObserver #67 → SKIPPED: needs Wave 3 notifyOnChangeProps (tracked props)
+queryObserver #68 → SKIPPED: needs Wave 3 notifyOnChangeProps (tracked props)
+queryObserver #69 → TQ_queryObserver_69_retryOnMountFalseDoesNotRefetchAnErroredQuery
+queryObserver #70 → TQ_queryObserver_70_staticBlocksRefetchOnMountAlways
+queryObserver #71 → TQ_queryObserver_71_staticWithBackgroundErrorIsNotRefetchedOnFocus
+queryObserver #74 → TQ_queryObserver_74_isEnabledFollowsTheEnabledCallback
+queryObserver #75 → TQ_queryObserver_75_isEnabledIsTrueByDefault
+retryer #1 → TQ_retryer_1_cancelledRetryDoesNotPauseOfflineOrUnfocused
+retryer #12 → TQ_retryer_12_offlineFirstStartsOfflineButPausesTheRetry
+retryer #13 → TQ_retryer_13_networkModeDecidesWhetherAFetchCanStartOffline
+retryer #14 → SKIPPED: needs initialPromise (not in SPEC §12)
+utils #1 → TQ_utils_1_customKeyHashFunctionIsUsed
+utils #35 → TQ_utils_35_equalListKeepsThePreviousInstance
+utils #36 → TQ_utils_36_longerListIsACopy
+utils #37 → TQ_utils_37_shorterListIsACopy
+utils #38 → TQ_utils_38_equalEmptyListKeepsThePreviousInstance
+utils #39 → TQ_utils_39_equalEmptyMapKeepsThePreviousInstance
+utils #40 → TQ_utils_40_equalMapKeepsThePreviousInstance
+utils #41 → TQ_utils_41_changedMapValuesAreReplacedOthersReused
+utils #42 → TQ_utils_42_changedListItemsAreReplacedOthersReused
+utils #43 → TQ_utils_43_shorterListReusesUnchangedItems
+utils #44 → TQ_utils_44_longerListReusesUnchangedItems
+utils #49 → TQ_utils_49_nestedChangeReplacesEveryParentMap
+utils #50 → TQ_utils_50_nestedChangeReplacesEveryParentList
+utils #74 → TQ_utils_74_negativeDurationsAreRejected
+utils #79 → SKIPPED: needs initialPromise (not in SPEC §12)
+utils #80 → SKIPPED: needs initialPromise (not in SPEC §12)
+utils #81 → TQ_utils_81_skipTokenFailsWithMissingQueryFunction
+
+Wave 1 ports completed now that their Wave 2 features exist:
+
+query #55 → TQ_query_55_initialDataDoesNotCountAsADataUpdate (now also checks isFetchedAfterMount)
+queryClient #147 → TQ_queryClient_147_resetRefetchesQueriesMatchedByAStatePredicate (now uses retryOnMount = false)
+queryClient #148 → TQ_queryClient_148_resetRefetchesActiveQueriesOnly (now includes the skipToken observer)
+retryer #5 → TQ_retryer_5_defaultBackoffIsExponentialCappedAt30Seconds (now uses RetryPolicy.Always)

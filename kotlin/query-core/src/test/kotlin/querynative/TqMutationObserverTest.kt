@@ -91,4 +91,26 @@ class TqMutationObserverTest {
         assertEquals(listOf(Triple(null, error, 1)), first.map { Triple(it.data, it.error, it.variables) })
         assertEquals(listOf(Triple(2, null, 2)), second.map { Triple(it.data, it.error, it.variables) })
     }
+
+    // ---- Wave 2 ----
+
+    /** A running mutation is found through `isMutating` with a meta predicate (finished ones are Wave 3). */
+    @Test
+    fun TQ_mutationObserver_11_newMetaReachesAPendingMutation() = runTest {
+        val client = testClient()
+        var metaInHook: QueryMeta? = null
+        fun options(meta: QueryMeta) = MutationOptions<String, String, Unit>(meta = meta, onSuccess = { _, _, _ -> metaInHook = this.meta }) {
+            delay(20)
+            it
+        }
+        val observer = client.mutation(options(mapOf("a" to 1)))
+        observer.mutate("input")
+        advance(5)
+        assertEquals(1, client.isMutating(MutationFilters(predicate = { it.meta == mapOf("a" to 1) })))
+        observer.setOptions(options(mapOf("a" to 2)))
+        assertEquals(1, client.isMutating(MutationFilters(predicate = { it.meta == mapOf("a" to 2) })))
+        advance(20)
+        assertEquals("input", observer.state.value.data)
+        assertEquals(mapOf("a" to 2), metaInHook)
+    }
 }

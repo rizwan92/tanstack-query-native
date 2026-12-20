@@ -24,7 +24,7 @@ final class TQMutationTests: XCTestCase {
         let env = TestEnv()
         let seen = Box<[Int?]>([])
         let observer = MutationObserver(client: env.client, options: MutationOptions<Int?, Int?, Void>(
-            mutationFn: { variables in
+            mutationFn: { variables, _ in
                 seen.update { $0.append(variables) }
                 return variables
             }
@@ -38,11 +38,11 @@ final class TQMutationTests: XCTestCase {
         let env = TestEnv()
         let clock = env.clock
         let observer = MutationObserver(client: env.client, options: MutationOptions<String, String, String>(
-            mutationFn: { text in
+            mutationFn: { text, _ in
                 try await clock.sleep(milliseconds: 10)
                 return text
             },
-            onMutate: { text in text }
+            onMutate: { text, _ in text }
         ))
         XCTAssertTrue(observer.isIdle)
         XCTAssertNil(observer.data)
@@ -84,11 +84,11 @@ final class TQMutationTests: XCTestCase {
         let env = TestEnv()
         let clock = env.clock
         let observer = MutationObserver(client: env.client, options: MutationOptions<String, String, String>(
-            mutationFn: { _ in
+            mutationFn: { _, _ in
                 try await clock.sleep(milliseconds: 20)
                 throw TestError("err")
             },
-            onMutate: { text in text },
+            onMutate: { text, _ in text },
             retry: 1,
             retryDelay: 10
         ))
@@ -118,15 +118,15 @@ final class TQMutationTests: XCTestCase {
         let env = TestEnv()
         let clock = env.clock
         let calls = Recorder<Int>()
-        let fn: @Sendable (Void) async throws -> String = { _ in
+        let fn: @Sendable (Void, MutationFunctionContext) async throws -> String = { _, _ in
             try await clock.sleep(milliseconds: 100)
             return "update"
         }
         let observer = MutationObserver(client: env.client, options: MutationOptions<String, Void, Void>(
-            mutationFn: fn, onSuccess: { _, _, _ in calls.append(1) }
+            mutationFn: fn, onSuccess: { _, _, _, _ in calls.append(1) }
         ))
         observer.mutate(())
-        observer.setOptions(MutationOptions(mutationFn: fn, onSuccess: { _, _, _ in calls.append(2) }))
+        observer.setOptions(MutationOptions(mutationFn: fn, onSuccess: { _, _, _, _ in calls.append(2) }))
         await waitForSleepers(clock, 1)
         await env.advance(100)
         await waitUntil { observer.isSuccess }
@@ -140,7 +140,7 @@ final class TQMutationTests: XCTestCase {
         let clock = env.clock
         return MutationObserver(client: env.client, options: MutationOptions<String, String, Void>(
             mutationKey: key,
-            mutationFn: { _ in
+            mutationFn: { _, _ in
                 results.update { $0.append("start-\(name)") }
                 try await clock.sleep(milliseconds: 10)
                 results.update { $0.append("finish-\(name)") }
@@ -218,17 +218,17 @@ final class TQMutationTests: XCTestCase {
             if let second { pausedValues.append(second.state.isPaused) }
         }
         let first = MutationObserver(client: env.client, options: MutationOptions<String, String, Void>(
-            mutationFn: { _ in
+            mutationFn: { _, _ in
                 try await clock.sleep(milliseconds: 20)
                 return "a"
             }, scope: "scope"
         ))
         let second = MutationObserver(client: env.client, options: MutationOptions<String, String, Void>(
-            mutationFn: { _ in
+            mutationFn: { _, _ in
                 try await clock.sleep(milliseconds: 10)
                 return "b"
             },
-            onMutate: { _ in try await clock.sleep(milliseconds: 10) },
+            onMutate: { _, _ in try await clock.sleep(milliseconds: 10) },
             scope: "scope"
         ))
         first.mutate("vars1")
@@ -249,12 +249,12 @@ final class TQMutationTests: XCTestCase {
         env.online.setOnline(false)
         let observer = MutationObserver(client: env.client, options: MutationOptions<String, String, Void>(
             mutationKey: ["k"],
-            mutationFn: { _ in
+            mutationFn: { _, _ in
                 counter.increment()
                 try await clock.sleep(milliseconds: 20)
                 return "data"
             },
-            onMutate: { _ in try await clock.sleep(milliseconds: 10) }
+            onMutate: { _, _ in try await clock.sleep(milliseconds: 10) }
         ))
         observer.mutate("vars")
         let mutation = cached(env, key: ["k"], as: CachedMutation<String, String, Void>.self)!
@@ -305,23 +305,23 @@ final class TQMutationTests: XCTestCase {
         let results = Recorder<String>()
         let observer = MutationObserver(client: env.client, options: MutationOptions<String, String, String>(
             mutationKey: ["k"],
-            mutationFn: { _ in "success" },
-            onMutate: { _ in
+            mutationFn: { _, _ in "success" },
+            onMutate: { _, _ in
                 results.append("onMutate-async")
                 try await clock.sleep(milliseconds: 10)
                 return "backup"
             },
-            onSuccess: { _, _, _ in
+            onSuccess: { _, _, _, _ in
                 results.append("onSuccess-async-start")
                 try await clock.sleep(milliseconds: 10)
                 throw TestError("mutation-error")
             },
-            onError: { _, _, _ in
+            onError: { _, _, _, _ in
                 results.append("onError-async-start")
                 try await clock.sleep(milliseconds: 10)
                 results.append("onError-async-end")
             },
-            onSettled: { _, _, _, _ in results.append("onSettled-promise") }
+            onSettled: { _, _, _, _, _ in results.append("onSettled-promise") }
         ))
         let call = Task { try await observer.mutateAsync("vars") }
         await drive(env) { observer.isError }
@@ -344,23 +344,23 @@ final class TQMutationTests: XCTestCase {
         env.client.errorHandler = { reported.append(($0 as? TestError)?.message ?? "?") }
         let observer = MutationObserver(client: env.client, options: MutationOptions<String, String, String>(
             mutationKey: ["k"],
-            mutationFn: { _ in "success" },
-            onMutate: { _ in
+            mutationFn: { _, _ in "success" },
+            onMutate: { _, _ in
                 results.append("onMutate-async")
                 try await clock.sleep(milliseconds: 10)
                 return "backup"
             },
-            onSuccess: { _, _, _ in
+            onSuccess: { _, _, _, _ in
                 results.append("onSuccess-async-start")
                 try await clock.sleep(milliseconds: 10)
                 results.append("onSuccess-async-end")
             },
-            onError: { _, _, _ in
+            onError: { _, _, _, _ in
                 results.append("onError-async-start")
                 try await clock.sleep(milliseconds: 10)
                 results.append("onError-async-end")
             },
-            onSettled: { _, _, _, _ in
+            onSettled: { _, _, _, _, _ in
                 results.append("onSettled-async-promise")
                 try await clock.sleep(milliseconds: 10)
                 throw TestError("mutation-error")
@@ -385,7 +385,7 @@ final class TQMutationTests: XCTestCase {
         let env = TestEnv()
         let counter = Counter()
         let observer = MutationObserver(client: env.client, options: MutationOptions<String, Void, Void>(
-            mutationFn: { _ in
+            mutationFn: { _, _ in
                 counter.increment()
                 return "data"
             }

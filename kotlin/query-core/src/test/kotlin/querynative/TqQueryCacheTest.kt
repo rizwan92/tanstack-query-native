@@ -82,4 +82,14 @@ class TqQueryCacheTest {
         client.removeQuery(stale)
         assertSame(current, client.findQueries().single())
     }
+
+    // ---- Wave 2 ----
+
+    @Test
+    fun TQ_queryCache_13_queryHashIsComputedFromTheKey() = runTest {
+        val client = testClient()
+        val key = queryKeyOf("cache", mapOf("b" to 2, "a" to 1))
+        client.setQueryData<String>(key) { "data" }
+        assertEquals(hashQueryKey(key), client.findQueries().single().queryHash)
+    }
 }

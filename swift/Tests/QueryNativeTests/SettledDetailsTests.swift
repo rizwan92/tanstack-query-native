@@ -27,7 +27,7 @@ final class SettledDetailsTests: XCTestCase {
 
         env.client.setQueryDefaults(["todos", ["sort": "new"]], QueryDefaults(staleTime: .infinite))
         let resolved = env.client.resolve(QueryOptions<Int>(queryKey: ["todos", ["page": 9, "sort": "new"]]))
-        XCTAssertEqual(resolved.staleTime, .infinite, "query defaults match by deep partial key")
+        XCTAssertEqual(resolved.staleTime.fixedValue, .infinite, "query defaults match by deep partial key")
     }
 
     func test_D19_maxPagesZeroMeansNoLimit() async {
@@ -94,9 +94,9 @@ final class SettledDetailsTests: XCTestCase {
         let reported = Recorder<String>()
         env.client.errorHandler = { error in reported.append((error as? TestError)?.message ?? "?") }
         let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(
-            mutationFn: { _ in throw TestError("mutation") },
-            onError: { _, _, _ in throw TestError("onError") },
-            onSettled: { _, _, _, _ in throw TestError("onSettled") }
+            mutationFn: { _, _ in throw TestError("mutation") },
+            onError: { _, _, _, _ in throw TestError("onError") },
+            onSettled: { _, _, _, _, _ in throw TestError("onSettled") }
         ))
         do {
             _ = try await observer.mutateAsync(1)
@@ -114,22 +114,22 @@ final class SettledDetailsTests: XCTestCase {
         let calls = Recorder<Int>()
         let observer = MutationObserver(client: env.client, options: MutationOptions<String, Int, Void>(
             mutationKey: ["m", 1],
-            mutationFn: { _ in
+            mutationFn: { _, _ in
                 try await latch.wait()
                 return "done"
             },
-            onSuccess: { _, _, _ in calls.append(1) }
+            onSuccess: { _, _, _, _ in calls.append(1) }
         ))
         observer.mutate(1)
         await waitUntil { latch.waiterCount == 1 }
         observer.setOptions(MutationOptions(
-            mutationKey: ["m", 1], mutationFn: { _ in "other" }, onSuccess: { _, _, _ in calls.append(2) }
+            mutationKey: ["m", 1], mutationFn: { _, _ in "other" }, onSuccess: { _, _, _, _ in calls.append(2) }
         ))
         latch.open()
         await waitUntil { observer.isSuccess }
         XCTAssertEqual(calls.values, [2], "the running mutation uses the latest hooks")
 
-        observer.setOptions(MutationOptions(mutationKey: ["m", 2], mutationFn: { _ in "other" }))
+        observer.setOptions(MutationOptions(mutationKey: ["m", 2], mutationFn: { _, _ in "other" }))
         XCTAssertTrue(observer.isIdle, "a new mutationKey resets the observer")
         XCTAssertNil(observer.data)
     }
@@ -187,7 +187,7 @@ final class SettledDetailsTests: XCTestCase {
         events.value = []
         env.online.setOnline(false)
         let mutation = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(
-            mutationFn: { value in
+            mutationFn: { value, _ in
                 events.update { $0.append("mutation-start") }
                 try await queryLatch.wait()
                 events.update { $0.append("mutation-end") }
@@ -326,7 +326,7 @@ final class SettledDetailsTests: XCTestCase {
         let env = TestEnv()
         let counter = Counter()
         env.online.setOnline(false)
-        let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(mutationFn: { value in
+        let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(mutationFn: { value, _ in
             counter.increment()
             return value
         }))

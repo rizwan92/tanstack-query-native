@@ -76,6 +76,10 @@ public data class QueryResult<out T>(
     val isStale: Boolean,
     /** True once at least one fetch finished (or data was written). */
     val isFetched: Boolean,
+    /** True once a fetch finished (or data was written) after this observer attached to the query (W2-11). */
+    val isFetchedAfterMount: Boolean = false,
+    /** The resolved `enabled` option of this observer (W2-11). */
+    val isEnabled: Boolean = true,
 ) {
     internal var owner: QueryObserver<*, *>? = null
 
@@ -94,7 +98,9 @@ public data class QueryResult<out T>(
             failureReason == other.failureReason &&
             isPlaceholderData == other.isPlaceholderData &&
             isStale == other.isStale &&
-            isFetched == other.isFetched
+            isFetched == other.isFetched &&
+            isFetchedAfterMount == other.isFetchedAfterMount &&
+            isEnabled == other.isEnabled
     }
 
     override fun hashCode(): Int {
@@ -107,6 +113,8 @@ public data class QueryResult<out T>(
         h = 31 * h + isPlaceholderData.hashCode()
         h = 31 * h + isStale.hashCode()
         h = 31 * h + isFetched.hashCode()
+        h = 31 * h + isFetchedAfterMount.hashCode()
+        h = 31 * h + isEnabled.hashCode()
         return h
     }
 
@@ -136,7 +144,11 @@ public data class QueryResult<out T>(
         owner?.refetch()
     }
 
-    /** Refetches and suspends until done; returns the new result. Errors are in the result, not thrown. */
+    /**
+     * Refetches and suspends until done; returns the new result. Errors are in the result; with [throwOnError] the
+     * fetch error is thrown (W2-05).
+     */
     @Suppress("UNCHECKED_CAST")
-    public suspend fun refetchAsync(): QueryResult<T> = (owner?.refetchAsync() as QueryResult<T>?) ?: this
+    public suspend fun refetchAsync(throwOnError: Boolean = false): QueryResult<T> =
+        (owner?.refetchAsync(throwOnError) as QueryResult<T>?) ?: this
 }

@@ -93,14 +93,15 @@ final class SuspensionGate {
     }
 }
 
-/// Retry loop shared by queries and mutations. `attempt` runs off the main actor.
+/// Retry loop shared by queries and mutations. `attempt` runs off the main actor. `waitIfPaused(isRetry)` runs
+/// before each attempt: the first attempt waits only for the network mode, retries also wait for focus (W2-08).
 @MainActor
 enum RetryRunner {
     static func run<T: Sendable>(
         retry: RetryPolicy,
         retryDelay: RetryDelay,
         clock: any QueryClock,
-        waitIfPaused: @MainActor () async throws -> Void,
+        waitIfPaused: @MainActor (_ isRetry: Bool) async throws -> Void,
         onFailure: @MainActor (Int, any Error) -> Void,
         retryStopped: @MainActor () -> Bool = { false },
         attempt: @escaping @Sendable () async throws -> T
@@ -108,7 +109,7 @@ enum RetryRunner {
         var failures = 0
         while true {
             try Task.checkCancellation()
-            try await waitIfPaused()
+            try await waitIfPaused(failures > 0)
             do {
                 return try await attempt()
             } catch {

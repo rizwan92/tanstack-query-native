@@ -283,13 +283,16 @@ platforms, and every TanStack row that needed it is ported (`TQ_<file>_<row>_…
   `refetchInterval`, `initialData`, `initialDataUpdatedAt` accept a value or a function of the query.
   Functions are evaluated each time the option is checked (`initialData` once, when it is used).
 - W2-03 **`skipToken`** (Kotlin `skipToken` object, Swift `.skip`) as the query function: the query never
-  fetches by itself, nor on invalidate/reset/refetch; `fetchQuery` returns cached data or fails with
-  `missingQueryFunction`.
+  fetches by itself, nor on invalidate/reset/refetch; `fetchQuery` returns fresh or static cached data,
+  otherwise fails with `missingQueryFunction` (the query goes to error, keeping its data). Function forms
+  of `initialData`/`initialDataUpdatedAt` take no arguments.
 - W2-04 **`select` errors and memoisation.** A throwing `select` makes the observer result `error`
   (status `error`, the last good selected data kept); it recovers when select or data changes.
   `select` re-runs only when the data or the select function changed.
+  `fetchQuery(options, select)` applies a select to the returned data (cache keeps raw data).
 - W2-05 **`throwOnError`** option (Boolean or `(error, query) -> Boolean`) and `refetch(throwOnError = true)`:
-  the imperative call throws the error instead of only returning it in the result. Adapters may use it.
+  the option only feeds `shouldThrowError` for adapters; `refetch`, `refetchQueries`, `invalidateQueries`
+  and `resetQueries` throw only when the call passes `throwOnError = true`.
 - W2-06 **`meta`** (`Map<String, Any?>` / `[String: any Sendable]`) on query and mutation options and
   defaults; readable as `query.meta` / `mutation.meta`. The query function context carries `client`,
   `queryKey`, `meta` (and `pageParam`, `direction` for infinite); the mutation function and hooks get

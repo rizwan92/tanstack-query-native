@@ -60,7 +60,7 @@ class MutationTest {
     fun B39_optimisticUpdateAndRollback() = runTest {
         val client = testClient()
         val key = queryKeyOf("todos")
-        val list = QueryObserver(client, QueryOptions(key, staleTime = Duration.INFINITE) { listOf("a") })
+        val list = QueryObserver(client, QueryOptions(key, staleTime = StaleTime.Infinite) { listOf("a") })
         list.subscribe()
         runCurrent()
         val seen = record(list.result)
@@ -90,7 +90,7 @@ class MutationTest {
         val client = testClient()
         val key = queryKeyOf("todos")
         val api = FakeApi()
-        val list = QueryObserver(client, QueryOptions(key, staleTime = Duration.INFINITE) { api.get() })
+        val list = QueryObserver(client, QueryOptions(key, staleTime = StaleTime.Infinite) { api.get() })
         list.subscribe()
         advance(100)
 

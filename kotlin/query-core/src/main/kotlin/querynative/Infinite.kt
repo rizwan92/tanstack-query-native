@@ -14,15 +14,14 @@ public data class InfiniteData<out TPage, out TParam>(
     val pageParams: List<TParam>,
 )
 
-/** What an infinite query function receives: key, page param and direction. */
+/** What an infinite query function receives: the [QueryFunctionContext] (client, key, meta) plus page param and direction. */
 public class PageContext<out TParam> internal constructor(
-    /** Key of the query. */
-    public val queryKey: QueryKey,
+    base: QueryFunctionContext,
     /** Param of the page to load. */
     public val pageParam: TParam,
     /** Forward (next page or refetch) or backward (previous page). */
-    public val direction: FetchDirection,
-)
+    override val direction: FetchDirection,
+) : QueryFunctionContext(base.client, base.queryKey, base.meta, direction, base.previousData, base.fetchScratch)
 
 /** Options for an infinite (paged) query (SPEC §6). Shared fields mean the same as in [QueryOptions]. */
 public data class InfiniteQueryOptions<TPage : Any, TParam>(
@@ -37,15 +36,19 @@ public data class InfiniteQueryOptions<TPage : Any, TParam>(
     /** Keep at most this many pages; null or 0 = no limit (D19). */
     val maxPages: Int? = null,
     /** See [QueryOptions.staleTime]. */
-    val staleTime: Duration? = null,
+    val staleTime: StaleTime? = null,
     /** See [QueryOptions.gcTime]. */
     val gcTime: Duration? = null,
     /** See [QueryOptions.enabled]. */
     val enabled: Boolean? = null,
+    /** See [QueryOptions.enabledFn]. */
+    val enabledFn: ((Query<InfiniteData<TPage, TParam>>) -> Boolean)? = null,
     /** See [QueryOptions.retry]. */
     val retry: RetryPolicy? = null,
     /** See [QueryOptions.retryDelay]. */
     val retryDelay: RetryDelay? = null,
+    /** See [QueryOptions.retryOnMount]. */
+    val retryOnMount: Boolean? = null,
     /** See [QueryOptions.refetchOnMount]. */
     val refetchOnMount: RefetchMode? = null,
     /** See [QueryOptions.refetchOnFocus]. */
@@ -54,13 +57,34 @@ public data class InfiniteQueryOptions<TPage : Any, TParam>(
     val refetchOnReconnect: RefetchMode? = null,
     /** See [QueryOptions.refetchInterval]. */
     val refetchInterval: Duration? = null,
+    /** See [QueryOptions.refetchIntervalFn]. */
+    val refetchIntervalFn: ((Query<InfiniteData<TPage, TParam>>) -> Duration?)? = null,
+    /** See [QueryOptions.refetchIntervalInBackground]. */
+    val refetchIntervalInBackground: Boolean? = null,
     /** See [QueryOptions.networkMode]. */
     val networkMode: NetworkMode? = null,
     /** See [QueryOptions.cancelOnUnsubscribe]. */
     val cancelOnUnsubscribe: Boolean? = null,
-    /** Fetches one page. */
+    /** See [QueryOptions.throwOnError]. */
+    val throwOnError: Boolean? = null,
+    /** See [QueryOptions.throwOnErrorFn]. */
+    val throwOnErrorFn: ((error: Throwable, query: Query<InfiniteData<TPage, TParam>>) -> Boolean)? = null,
+    /** See [QueryOptions.structuralSharing]. */
+    val structuralSharing: Boolean? = null,
+    /** See [QueryOptions.structuralSharingFn]. */
+    val structuralSharingFn: ((oldData: InfiniteData<TPage, TParam>?, newData: InfiniteData<TPage, TParam>) -> InfiniteData<TPage, TParam>)? = null,
+    /** See [QueryOptions.queryKeyHashFn]. */
+    val queryKeyHashFn: ((QueryKey) -> String)? = null,
+    /** See [QueryOptions.meta]; also in the [PageContext]. */
+    val meta: QueryMeta? = null,
+    /** Fetches one page; [skipToken] disables the query (W2-03). */
     val queryFn: suspend (PageContext<TParam>) -> TPage,
 ) {
+    init {
+        requireNonNegative(gcTime, "gcTime")
+        requireNonNegative(refetchInterval, "refetchInterval")
+    }
+
     internal fun nextParam(data: InfiniteData<TPage, TParam>): TParam? =
         if (data.pages.isEmpty()) null
         else getNextPageParam(data.pages.last(), data.pages, data.pageParams.last(), data.pageParams)
@@ -76,21 +100,31 @@ public data class InfiniteQueryOptions<TPage : Any, TParam>(
         staleTime = staleTime,
         gcTime = gcTime,
         enabled = enabled,
+        enabledFn = enabledFn,
         retry = retry,
         retryDelay = retryDelay,
+        retryOnMount = retryOnMount,
         refetchOnMount = refetchOnMount,
         refetchOnFocus = refetchOnFocus,
         refetchOnReconnect = refetchOnReconnect,
         refetchInterval = refetchInterval,
+        refetchIntervalFn = refetchIntervalFn,
+        refetchIntervalInBackground = refetchIntervalInBackground,
         networkMode = networkMode,
         cancelOnUnsubscribe = cancelOnUnsubscribe,
-        queryFn = ::fetchPages,
+        throwOnError = throwOnError,
+        throwOnErrorFn = throwOnErrorFn,
+        structuralSharing = structuralSharing,
+        structuralSharingFn = structuralSharingFn,
+        queryKeyHashFn = queryKeyHashFn,
+        meta = meta,
+        queryFn = if (isSkipToken(queryFn)) skipToken else ::fetchPages,
     )
 
     private suspend fun fetchPages(ctx: QueryFunctionContext): InfiniteData<TPage, TParam> {
         @Suppress("UNCHECKED_CAST")
         val old = ctx.previousData as InfiniteData<TPage, TParam>?
-        suspend fun page(param: TParam, direction: FetchDirection) = queryFn(PageContext(ctx.queryKey, param, direction))
+        suspend fun page(param: TParam, direction: FetchDirection) = queryFn(PageContext(ctx, param, direction))
 
         if (old == null || old.pages.isEmpty()) {
             return InfiniteData(listOf(page(initialPageParam, FetchDirection.Forward)), listOf(initialPageParam))

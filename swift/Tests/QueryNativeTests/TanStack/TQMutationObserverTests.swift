@@ -8,7 +8,7 @@ final class TQMutationObserverTests: XCTestCase {
         let clock = env.clock
         return MutationObserver(client: env.client, options: MutationOptions<String, String, Void>(
             mutationKey: key,
-            mutationFn: { text in
+            mutationFn: { text, _ in
                 try await clock.sleep(milliseconds: delay)
                 return text
             }
@@ -65,7 +65,7 @@ final class TQMutationObserverTests: XCTestCase {
         let env = TestEnv()
         let settledFirst = Recorder<Int?>()
         let settledSecond = Recorder<Int?>()
-        let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(mutationFn: { $0 }))
+        let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(mutationFn: { value, _ in value }))
         let subscription = observer.subscribe { _ in }
         observer.mutate(1, onSuccess: { _, _, _ in
             observer.mutate(2, onSettled: { data, error, variables, _ in
@@ -88,7 +88,7 @@ final class TQMutationObserverTests: XCTestCase {
         let env = TestEnv()
         let settledFirst = Recorder<String>()
         let settledSecond = Recorder<Int?>()
-        let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(mutationFn: { value in
+        let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(mutationFn: { value, _ in
             if value == 1 { throw TestError("error") }
             return value
         }))

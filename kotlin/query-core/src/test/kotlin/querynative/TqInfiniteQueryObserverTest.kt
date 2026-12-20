@@ -2,6 +2,7 @@ package querynative
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -70,5 +71,29 @@ class TqInfiniteQueryObserverTest {
         assertEquals(0, next)
         assertEquals(0, previous)
         assertTrue(observer.result.value.pages.isEmpty())
+    }
+
+    // ---- Wave 2 ----
+
+    /** `select` on infinite queries is not in v0.1 (D16); the meta part is ported. */
+    @Test
+    fun TQ_infiniteQueryObserver_2_metaIsPassedToTheQueryFn() = runTest {
+        val client = testClient()
+        val meta = mapOf("it" to "works")
+        var seen: QueryMeta? = null
+        val observer = InfiniteQueryObserver(
+            client,
+            InfiniteQueryOptions<Int, Int>(key, initialPageParam = 1, getNextPageParam = { _, _, _, _ -> 2 }, meta = meta) {
+                seen = it.meta
+                delay(10)
+                1
+            },
+        )
+        observer.subscribe()
+        runCurrent()
+        advance(10)
+        observer.unsubscribe()
+        assertEquals(InfiniteData(listOf(1), listOf(1)), observer.result.value.data)
+        assertEquals(meta, seen)
     }
 }

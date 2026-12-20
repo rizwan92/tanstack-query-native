@@ -12,6 +12,8 @@ import kotlinx.coroutines.test.runTest
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertIs
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -276,7 +278,7 @@ class TqQueryTest {
     fun TQ_query_21_gcTimeZeroRemovesRightAfterUnsubscribe() = runTest {
         val client = testClient()
         var count = 0
-        val observer = QueryObserver(client, QueryOptions(key, gcTime = Duration.ZERO, staleTime = Duration.INFINITE) { count++; "data" })
+        val observer = QueryObserver(client, QueryOptions(key, gcTime = Duration.ZERO, staleTime = StaleTime.Infinite) { count++; "data" })
         observer.subscribe()
         observer.unsubscribe()
         runCurrent()
@@ -378,7 +380,7 @@ class TqQueryTest {
     @Test
     fun TQ_query_41_initialDataUpdatedAtZeroIsKept() = runTest {
         val client = testClient()
-        client.fetchQuery(QueryOptions(key, staleTime = Duration.INFINITE, initialData = "initial", initialDataUpdatedAt = 0) { "data" })
+        client.fetchQuery(QueryOptions(key, staleTime = StaleTime.Infinite, initialData = "initial", initialDataUpdatedAt = 0) { "data" })
         with(client.queryState(key)!!) {
             assertEquals("initial", data)
             assertEquals(QueryStatus.Success, status)
@@ -468,10 +470,103 @@ class TqQueryTest {
         assertEquals("initial-data", query.state.value.data)
         assertEquals(0, query.state.value.dataUpdateCount)
         assertEquals("initial-data", observer.result.value.data)
+        assertFalse(observer.result.value.isFetchedAfterMount) // no fetch finished yet
         assertEquals(FetchStatus.Fetching, query.state.value.fetchStatus)
 
         observer.refetchAsync()
         assertEquals(1, query.state.value.dataUpdateCount)
         assertEquals("fetched-data", query.state.value.data)
+        assertTrue(observer.result.value.isFetchedAfterMount)
+    }
+
+    // ---- Wave 2 ----
+
+    @Test
+    fun TQ_query_4_retryContinuesAfterFocusComesBack() = runTest {
+        val focus = FocusManager()
+        val client = testClient(focus = focus)
+        focus.setFocused(false)
+        var count = 0
+        var result: String? = null
+        launch {
+            result = client.fetchQuery(QueryOptions(key, retry = RetryPolicy.times(3), retryDelay = RetryDelay.fixed(1.milliseconds)) {
+                count++
+                if (count == 3) "data$count" else throw Boom("error$count")
+            })
+        }
+        runCurrent()
+        assertNull(result)
+        advance(50)
+        assertNull(result) // the retry is paused while unfocused
+        focus.setFocused(true)
+        assertNull(result)
+        advance(50)
+        assertEquals("data3", result)
+    }
+
+    @Test
+    fun TQ_query_26_metaIsStoredOnTheQuery() = runTest {
+        val client = testClient()
+        val meta = mapOf("it" to "works")
+        client.fetchQuery(QueryOptions(key, meta = meta) { "data" })
+        assertSame(meta, client.query().meta)
+    }
+
+    @Test
+    fun TQ_query_27_metaIsReplacedByLaterOptions() = runTest {
+        val client = testClient()
+        client.fetchQuery(QueryOptions(key, meta = mapOf("it" to "works")) { "data" })
+        client.fetchQuery(QueryOptions(key, meta = null) { "data" })
+        assertNull(client.query().meta)
+    }
+
+    @Test
+    fun TQ_query_28_metaComesFromQueryDefaults() = runTest {
+        val client = testClient()
+        val meta = mapOf("it" to "works")
+        client.setQueryDefaults(key, QueryDefaults(meta = meta))
+        client.fetchQuery(QueryOptions(key) { "data" })
+        assertSame(meta, client.query().meta)
+    }
+
+    @Test
+    fun TQ_query_29_metaIsInTheQueryFunctionContext() = runTest {
+        val client = testClient()
+        val meta = mapOf("it" to "works")
+        var seen: QueryMeta? = null
+        client.fetchQuery(QueryOptions(key, meta = meta) { seen = it.meta; "data" })
+        assertSame(meta, seen)
+    }
+
+    @Test
+    fun TQ_query_40_initialDataUpdatedAtFunctionIsCalled() = runTest {
+        val client = testClient()
+        var calls = 0
+        client.fetchQuery(QueryOptions(key, initialData = "initial", initialDataUpdatedAtFn = { calls++; null }) { "data" })
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun TQ_query_48_throwingStructuralSharingFailsTheFetch() = runTest {
+        val client = testClient()
+        var calls = 0
+        launch {
+            runCatching {
+                client.fetchQuery(QueryOptions(key, structuralSharingFn = { _, _ -> throw Boom("Any error") }) { calls++; delay(10); "data" })
+            }
+        }
+        runCurrent()
+        assertEquals(1, calls)
+        advance(10)
+        assertEquals(QueryStatus.Error, client.query().state.value.status)
+    }
+
+    @Test
+    fun TQ_query_52_initialDataFunctionIsCalledOnce() = runTest {
+        val client = testClient()
+        var calls = 0
+        QueryObserver(client, QueryOptions(key, initialDataFn = { calls++; "initial data" }) { "data" })
+        assertEquals(1, calls)
+        assertEquals("initial data", client.query().state.value.data)
     }
 }

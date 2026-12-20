@@ -10,6 +10,8 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
+import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -41,7 +43,7 @@ class TqQueryClientTest {
 
     @Test
     fun TQ_queryClient_3_defaultOptionsAreReadable() = runTest {
-        val defaults = DefaultOptions(queries = QueryDefaults(staleTime = 5.milliseconds))
+        val defaults = DefaultOptions(queries = QueryDefaults(staleTime = StaleTime(5.milliseconds)))
         val client = testClient(defaults = defaults)
         assertSame(defaults, client.defaultOptions)
     }
@@ -147,19 +149,19 @@ class TqQueryClientTest {
 
     private suspend fun fetchDoesNotForceFetch(client: QueryClient) {
         client.setQueryData<String>(key) { "og" }
-        assertEquals("og", client.fetchQuery(QueryOptions(key, initialData = "initial", staleTime = 100.milliseconds) { "new" }))
+        assertEquals("og", client.fetchQuery(QueryOptions(key, initialData = "initial", staleTime = StaleTime(100.milliseconds)) { "new" }))
     }
 
     private suspend fun TestScope.fetchOnlyWhenOlderThanStaleTime(client: QueryClient) {
         var count = 0
         val queryFn: suspend (QueryFunctionContext) -> Int = { ++count }
         client.setQueryData<Int>(key) { count }
-        assertEquals(0, client.fetchQuery(QueryOptions(key, staleTime = 100.milliseconds, queryFn = queryFn)))
+        assertEquals(0, client.fetchQuery(QueryOptions(key, staleTime = StaleTime(100.milliseconds), queryFn = queryFn)))
         advance(10)
-        assertEquals(1, client.fetchQuery(QueryOptions(key, staleTime = 10.milliseconds, queryFn = queryFn)))
-        assertEquals(1, client.fetchQuery(QueryOptions(key, staleTime = 10.milliseconds, queryFn = queryFn)))
+        assertEquals(1, client.fetchQuery(QueryOptions(key, staleTime = StaleTime(10.milliseconds), queryFn = queryFn)))
+        assertEquals(1, client.fetchQuery(QueryOptions(key, staleTime = StaleTime(10.milliseconds), queryFn = queryFn)))
         advance(10)
-        assertEquals(2, client.fetchQuery(QueryOptions(key, staleTime = 10.milliseconds, queryFn = queryFn)))
+        assertEquals(2, client.fetchQuery(QueryOptions(key, staleTime = StaleTime(10.milliseconds), queryFn = queryFn)))
     }
 
     @Test
@@ -188,6 +190,59 @@ class TqQueryClientTest {
         val counter = Counter("fetched-data")
         assertEquals("fetched-data", client.fetchQuery(QueryOptions(key, enabled = false, initialData = "initial-data", queryFn = counter.fn)))
         assertEquals(1, counter.calls)
+    }
+
+    @Test
+    fun TQ_queryClient_67_disabledFetchQueryFetchesAndAppliesSelect() = runTest {
+        val client = testClient()
+        client.setQueryData<String>(key) { "cached-data" }
+        val counter = Counter("fetched-data")
+        val result = client.fetchQuery(QueryOptions(key, enabled = false, staleTime = StaleTime.Zero, queryFn = counter.fn)) { "$it-selected" }
+        assertEquals("fetched-data-selected", result)
+        assertEquals(1, counter.calls)
+        assertEquals("fetched-data", client.getQueryData<String>(key))
+    }
+
+    @Test
+    fun TQ_queryClient_84_selectIsAppliedToFreshCachedData() = runTest {
+        val client = testClient()
+        client.setQueryData<String>(key) { "cached-data" }
+        val counter = Counter("fetched-data")
+        val result = client.fetchQuery(QueryOptions(key, staleTime = StaleTime.Infinite, queryFn = counter.fn)) { "$it-selected" }
+        assertEquals("cached-data-selected", result)
+        assertEquals(0, counter.calls)
+    }
+
+    @Test
+    fun TQ_queryClient_85_selectIsAppliedToFetchedData() = runTest {
+        data class Item(val value: String)
+        val client = testClient()
+        var calls = 0
+        val result = client.fetchQuery(QueryOptions(key) { calls++; Item("fetched-data") }) { it.value.uppercase() }
+        assertEquals("FETCHED-DATA", result)
+        assertEquals(1, calls)
+        assertEquals(Item("fetched-data"), client.getQueryData<Item>(key))
+    }
+
+    @Test
+    fun TQ_queryClient_91_infiniteFetchesWhenDisabledAndAppliesSelect() = runTest {
+        val client = testClient()
+        client.setQueryData<InfiniteData<String, Int>>(key) { InfiniteData(listOf("cached-page"), listOf(0)) }
+        var calls = 0
+        val options = InfiniteQueryOptions<String, Int>(key, initialPageParam = 0, getNextPageParam = { _, _, _, _ -> null }, enabled = false) {
+            calls++
+            "'fetched-${it.pageParam}"
+        }
+        val result = client.fetchInfiniteQuery(options) { data -> data.pages.map { "$it-selected" } }
+        assertEquals(listOf("'fetched-0-selected"), result)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun TQ_queryClient_97_selectIsAppliedToInfiniteData() = runTest {
+        val client = testClient()
+        val options = InfiniteQueryOptions<Int, Int>(key, initialPageParam = 10, getNextPageParam = { _, _, _, _ -> null }) { it.pageParam }
+        assertEquals(listOf(20), client.fetchInfiniteQuery(options) { data -> data.pages.map { it * 2 } })
     }
 
     @Test
@@ -313,7 +368,7 @@ class TqQueryClientTest {
         client.fetchQuery(QueryOptions(key1, queryFn = one.fn))
         client.fetchQuery(QueryOptions(key2, queryFn = two.fn))
         repeat(observers) {
-            QueryObserver(client, QueryOptions(key1, staleTime = Duration.INFINITE, initialData = initialData, queryFn = one.fn)).subscribe()
+            QueryObserver(client, QueryOptions(key1, staleTime = StaleTime.Infinite, initialData = initialData, queryFn = one.fn)).subscribe()
         }
         return one to two
     }
@@ -426,7 +481,7 @@ class TqQueryClientTest {
     fun TQ_queryClient_136_disabledInactiveQueryIsNotRefetchedByInvalidateAll() = runTest {
         val client = testClient()
         val counter = Counter("data1")
-        val observer = QueryObserver(client, QueryOptions(key, staleTime = Duration.INFINITE, enabled = false, queryFn = counter.fn))
+        val observer = QueryObserver(client, QueryOptions(key, staleTime = StaleTime.Infinite, enabled = false, queryFn = counter.fn))
         observer.subscribe()
         observer.unsubscribe()
         client.invalidateQueries(QueryFilters(), refetchType = RefetchType.All)
@@ -435,18 +490,20 @@ class TqQueryClientTest {
 
     // ---- resetQueries ----
 
-    /** The observer is subscribed before the error, so no mount refetch runs (retryOnMount is not in v0.1). */
     @Test
     fun TQ_queryClient_147_resetRefetchesQueriesMatchedByAStatePredicate() = runTest {
         val client = testClient()
         var calls = 0
-        val observer = QueryObserver(client, QueryOptions(key, retry = RetryPolicy.Never) { calls++; if (calls == 1) throw Boom("error") else "data" })
+        val queryFn: suspend (QueryFunctionContext) -> String = { calls++; if (calls == 1) throw Boom("error") else "data" }
+        assertFailsWith<Boom> { client.fetchQuery(QueryOptions(key, retry = RetryPolicy.Never, queryFn = queryFn)) }
+        val observer = QueryObserver(client, QueryOptions(key, retry = RetryPolicy.Never, retryOnMount = false, queryFn = queryFn))
         observer.subscribe()
         runCurrent()
-        assertEquals(QueryStatus.Error, client.queryState(key)!!.status)
+        assertEquals(1, calls) // retryOnMount = false: no mount refetch of the error
         client.resetQueries(QueryFilters(predicate = { it.state.value.status == QueryStatus.Error }))
         assertEquals(2, calls)
         assertEquals("data", client.getQueryData<String>(key))
+        observer.unsubscribe()
     }
 
     @Test
@@ -456,10 +513,14 @@ class TqQueryClientTest {
         val two = Counter("data2")
         QueryObserver(client, QueryOptions(key1, enabled = true, queryFn = one.fn)).subscribe()
         QueryObserver(client, QueryOptions(key2, enabled = false, queryFn = two.fn)).subscribe()
+        val skip = QueryObserver(client, QueryOptions<String>(queryKeyOf("client", 3), queryFn = skipToken))
+        skip.subscribe()
         runCurrent()
+        val skipResults = record(skip.result)
         client.resetQueries()
         assertEquals(2, one.calls)
         assertEquals(0, two.calls)
+        assertEquals(1, skipResults.size) // the skipToken observer was never notified
     }
 
     // ---- paused mutations and reconnect ----
@@ -547,5 +608,392 @@ class TqQueryClientTest {
             ),
             results,
         )
+    }
+
+    // ---- Wave 2 ----
+
+    // ---- Wave 2: queryKeyHashFn, structuralSharing, static, skipToken, function options, meta, throwOnError ----
+
+    @Test
+    fun TQ_queryClient_16_setQueryDataUsesTheDefaultKeyHashFunction() = runTest {
+        val client = testClient(DefaultOptions(queries = QueryDefaults(queryKeyHashFn = { "someKey" })))
+        client.setQueryData<String>(key) { "data" }
+        assertEquals("data", client.getQueryData<String>(key))
+        assertEquals("someKey", client.findQueries(QueryFilters(queryKey = key)).single().queryHash)
+    }
+
+    @Test
+    fun TQ_queryClient_24_structuralSharingFalseKeepsTheNewInstance() = runTest {
+        data class Flag(val value: Boolean)
+        val client = testClient(DefaultOptions(queries = QueryDefaults(structuralSharing = false)))
+        val oldData = Flag(true)
+        val newData = Flag(true)
+        client.setQueryData<Flag>(key) { oldData }
+        client.setQueryData<Flag>(key) { newData }
+        assertSame(newData, client.getQueryData<Flag>(key))
+    }
+
+    @Test
+    fun TQ_queryClient_25_customStructuralSharingFunction() = runTest {
+        class Stamp(val time: Long) // no equals: only the custom function decides
+        val sharing: (Any?, Any) -> Any = { prev, next ->
+            if (prev is Stamp && next is Stamp && prev.time == next.time) prev else next
+        }
+        val client = testClient(DefaultOptions(queries = QueryDefaults(structuralSharingFn = sharing)))
+        val oldData = Stamp(20220719)
+        client.setQueryData<Stamp>(key) { oldData }
+        client.setQueryData<Stamp>(key) { Stamp(20220719) }
+        assertSame(oldData, client.getQueryData<Stamp>(key))
+        val distinct = Stamp(20211225)
+        client.setQueryData<Stamp>(key) { distinct }
+        assertSame(distinct, client.getQueryData<Stamp>(key))
+    }
+
+    @Test
+    fun TQ_queryClient_40_staticReturnsCachedData() = runTest {
+        val client = testClient()
+        val counter = Counter("data")
+        client.setQueryData<String>(key + "id") { "bar" }
+        assertEquals("bar", client.fetchQuery(QueryOptions(key + "id", staleTime = StaleTime.Static, queryFn = counter.fn)))
+        assertEquals(0, counter.calls)
+    }
+
+    @Test
+    fun TQ_queryClient_42_staticWithoutDataFetchesOnce() = runTest {
+        val client = testClient()
+        val counter = Counter("data")
+        assertEquals("data", client.fetchQuery(QueryOptions(key, staleTime = StaleTime.Static, queryFn = counter.fn)))
+        assertEquals(1, counter.calls)
+    }
+
+    @Test
+    fun TQ_queryClient_43_staticWithInitialDataDoesNotFetch() = runTest {
+        val client = testClient()
+        val counter = Counter("data")
+        assertEquals("initial", client.fetchQuery(QueryOptions(key + "id", staleTime = StaleTime.Static, initialData = "initial", queryFn = counter.fn)))
+        assertEquals(0, counter.calls)
+    }
+
+    @Test
+    fun TQ_queryClient_44_staticCanBeRevalidatedByACallWithStaleTimeZero() = runTest {
+        val client = testClient()
+        var value = "data-1"
+        var calls = 0
+        val queryFn: suspend (QueryFunctionContext) -> String = { calls++; value }
+        assertEquals("data-1", client.fetchQuery(QueryOptions(key, staleTime = StaleTime.Static, queryFn = queryFn)))
+        assertEquals(1, calls)
+        value = "data-2"
+        launch { client.fetchQuery(QueryOptions(key, staleTime = StaleTime.Zero, queryFn = queryFn)) }
+        runCurrent()
+        assertEquals(2, calls)
+        assertEquals("data-2", client.getQueryData<String>(key))
+    }
+
+    private fun pagesOptions(
+        k: QueryKey,
+        staleTime: StaleTime?,
+        queryFn: suspend (PageContext<Int>) -> String,
+    ) = InfiniteQueryOptions(k, initialPageParam = 1, getNextPageParam = { _, _, _, _ -> null }, staleTime = staleTime, queryFn = queryFn)
+
+    @Test
+    fun TQ_queryClient_48_infiniteStaticReturnsCachedData() = runTest {
+        val client = testClient()
+        var calls = 0
+        client.setQueryData<InfiniteData<String, Int>>(key + "id") { InfiniteData(listOf("bar"), listOf(0)) }
+        val data = client.fetchInfiniteQuery(pagesOptions(key + "id", StaleTime.Static) { calls++; "data" })
+        assertEquals(InfiniteData(listOf("bar"), listOf(0)), data)
+        assertEquals(0, calls)
+    }
+
+    @Test
+    fun TQ_queryClient_49_infiniteStaticWithoutDataFetchesTheFirstPage() = runTest {
+        val client = testClient()
+        var calls = 0
+        val data = client.fetchInfiniteQuery(pagesOptions(key + "id", StaleTime.Static) { calls++; "data" })
+        assertEquals(InfiniteData(listOf("data"), listOf(1)), data)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun TQ_queryClient_56_fetchQueryReadsStaticDataEvenWhenInvalidated() = runTest {
+        val client = testClient()
+        data class Data(val data: String)
+        var calls = 0
+        val queryFn: suspend (QueryFunctionContext) -> Data = { calls++; Data("data") }
+        val first = client.fetchQuery(QueryOptions(key, staleTime = StaleTime.Static, queryFn = queryFn))
+        assertEquals("data", first.data)
+        client.invalidateQueries(QueryFilters(queryKey = key), refetchType = RefetchType.None)
+        val second = client.fetchQuery(QueryOptions(key, staleTime = StaleTime.Static, queryFn = queryFn))
+        assertEquals(1, calls)
+        assertSame(first, second)
+    }
+
+    @Test
+    fun TQ_queryClient_61_fetchQueryPassesNewMetaEachCall() = runTest {
+        val client = testClient()
+        val first = client.fetchQuery(QueryOptions<Any>(key, meta = mapOf("foo" to true)) { it.meta!! })
+        assertEquals(mapOf("foo" to true), first)
+        val second = client.fetchQuery(QueryOptions<Any>(key, meta = mapOf("foo" to false)) { it.meta!! })
+        assertEquals(mapOf("foo" to false), second)
+    }
+
+    @Test
+    fun TQ_queryClient_66_fetchQueryIgnoresAnEnabledCallback() = runTest {
+        val client = testClient()
+        val counter = Counter("data")
+        assertEquals("data", client.fetchQuery(QueryOptions(key, enabledFn = { false }, queryFn = counter.fn)))
+        assertEquals(1, counter.calls)
+    }
+
+    @Test
+    fun TQ_queryClient_69_skipTokenWithoutCachedDataThrows() = runTest {
+        val client = testClient()
+        var selects = 0
+        val error = assertFailsWith<MissingQueryFunctionException> {
+            client.fetchQuery(QueryOptions<String>(key, queryFn = skipToken)) { selects++; it.length }
+        }
+        assertTrue(error.message!!.contains("Missing queryFn"))
+        assertEquals(0, selects)
+    }
+
+    @Test
+    fun TQ_queryClient_70_skipTokenReturnsCachedStaticData() = runTest {
+        val client = testClient()
+        client.setQueryData<String>(key) { "cached-data" }
+        val result = client.fetchQuery(QueryOptions<String>(key, staleTime = StaleTime.Static, queryFn = skipToken)) { it.length }
+        assertEquals("cached-data".length, result)
+    }
+
+    @Test
+    fun TQ_queryClient_71_skipTokenAndEnabledFalseReturnCachedData() = runTest {
+        data class Item(val value: String)
+        val client = testClient()
+        client.setQueryData<Item>(key) { Item("cached-data") }
+        val result = client.fetchQuery(QueryOptions<Item>(key, enabled = false, staleTime = StaleTime.Static, queryFn = skipToken)) { it.value.uppercase() }
+        assertEquals("CACHED-DATA", result)
+    }
+
+    @Test
+    fun TQ_queryClient_72_skipTokenWithNoCachedDataThrows() = runTest {
+        val client = testClient()
+        assertFailsWith<MissingQueryFunctionException> { client.fetchQuery(QueryOptions<String>(queryKeyOf("fresh"), queryFn = skipToken)) }
+    }
+
+    @Test
+    fun TQ_queryClient_73_enabledCallbackReturningFalseStillFetches() = runTest {
+        val client = testClient()
+        val counter = Counter("fetched-data")
+        client.setQueryData<String>(key) { "cached-data" }
+        assertEquals("fetched-data", client.fetchQuery(QueryOptions(key, enabledFn = { false }, queryFn = counter.fn)))
+        assertEquals(1, counter.calls)
+    }
+
+    @Test
+    fun TQ_queryClient_74_enabledCallbackReturningTrueFetchesStaleData() = runTest {
+        val client = testClient()
+        client.setQueryData<String>(key) { "old-data" }
+        advance(1)
+        val counter = Counter("new-data")
+        assertEquals("new-data", client.fetchQuery(QueryOptions(key, enabledFn = { true }, staleTime = StaleTime.Zero, queryFn = counter.fn)))
+        assertEquals(1, counter.calls)
+    }
+
+    @Test
+    fun TQ_queryClient_75_staticIsReadFromCacheEvenWhenInvalidated() = runTest {
+        val client = testClient()
+        val counter = Counter("data")
+        val first = client.fetchQuery(QueryOptions(key, staleTime = StaleTime.Static, queryFn = counter.fn))
+        client.invalidateQueries(QueryFilters(queryKey = key), refetchType = RefetchType.None)
+        val second = client.fetchQuery(QueryOptions(key, staleTime = StaleTime.Static, queryFn = counter.fn))
+        assertEquals(1, counter.calls)
+        assertSame(first, second)
+    }
+
+    @Test
+    fun TQ_queryClient_80_staleTimeFunctionIsEvaluatedOnce() = runTest {
+        val client = testClient()
+        var staleTimeCalls = 0
+        client.setQueryData<String>(key) { "old-data" }
+        advance(1)
+        val counter = Counter("new-data")
+        val result = client.fetchQuery(QueryOptions(key, staleTime = StaleTime { staleTimeCalls++; StaleTime.Zero }, queryFn = counter.fn))
+        assertEquals("new-data", result)
+        assertEquals(1, counter.calls)
+        assertEquals(1, staleTimeCalls)
+    }
+
+    @Test
+    fun TQ_queryClient_81_queryPassesNewMetaEachCall() = runTest {
+        val client = testClient()
+        assertEquals(mapOf("foo" to true), client.fetchQuery(QueryOptions<Any>(key, meta = mapOf("foo" to true)) { it.meta!! }))
+        assertEquals(mapOf("foo" to false), client.fetchQuery(QueryOptions<Any>(key, meta = mapOf("foo" to false)) { it.meta!! }))
+    }
+
+    @Test
+    fun TQ_queryClient_92_infiniteSkipTokenReturnsCachedData() = runTest {
+        val client = testClient()
+        client.setQueryData<InfiniteData<String, Int>>(key) { InfiniteData(listOf("page-1"), listOf(0)) }
+        val options = InfiniteQueryOptions<String, Int>(key, initialPageParam = 0, getNextPageParam = { _, _, _, _ -> null }, staleTime = StaleTime.Static, queryFn = skipToken)
+        assertEquals(InfiniteData(listOf("page-1"), listOf(0)), client.fetchInfiniteQuery(options))
+    }
+
+    @Test
+    fun TQ_queryClient_93_infiniteSkipTokenWithoutCachedDataThrows() = runTest {
+        val client = testClient()
+        var selects = 0
+        val options = InfiniteQueryOptions<String, Int>(key, initialPageParam = 0, getNextPageParam = { _, _, _, _ -> null }, queryFn = skipToken)
+        assertFailsWith<MissingQueryFunctionException> { client.fetchInfiniteQuery(options) { selects++; it.pages.size } }
+        assertEquals(0, selects)
+    }
+
+    @Test
+    fun TQ_queryClient_94_infiniteSkipTokenWithNoCachedDataThrows() = runTest {
+        val client = testClient()
+        val options = InfiniteQueryOptions<String, Int>(queryKeyOf("fresh"), initialPageParam = 0, getNextPageParam = { _, _, _, _ -> null }, queryFn = skipToken)
+        assertFailsWith<MissingQueryFunctionException> { client.fetchInfiniteQuery(options) }
+    }
+
+    @Test
+    fun TQ_queryClient_95_infiniteStaleTimeFunctionRefetchesWhenStale() = runTest {
+        data class Page(val value: String, val staleTime: Long)
+        val client = testClient()
+        client.setQueryData<InfiniteData<Page, Int>>(key) { InfiniteData(listOf(Page("old-page", 0)), listOf(0)) }
+        advance(1)
+        var staleTimeCalls = 0
+        var calls = 0
+        val options = InfiniteQueryOptions<Page, Int>(
+            key,
+            initialPageParam = 0,
+            getNextPageParam = { _, _, _, _ -> null },
+            staleTime = StaleTime { q ->
+                staleTimeCalls++
+                @Suppress("UNCHECKED_CAST")
+                val data = q.state.value.data as InfiniteData<Page, Int>?
+                StaleTime((data?.pages?.firstOrNull()?.staleTime ?: 0).milliseconds)
+            },
+        ) { calls++; Page("new-page-${it.pageParam}", 0) }
+        assertEquals(InfiniteData(listOf(Page("new-page-0", 0)), listOf(0)), client.fetchInfiniteQuery(options))
+        assertEquals(1, staleTimeCalls)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun TQ_queryClient_96_infiniteStaticIsReadFromCacheEvenWhenInvalidated() = runTest {
+        val client = testClient()
+        var calls = 0
+        val options = InfiniteQueryOptions<String, Int>(key, initialPageParam = 0, getNextPageParam = { _, _, _, _ -> null }, staleTime = StaleTime.Static) {
+            calls++
+            "fetched-${it.pageParam}"
+        }
+        val first = client.fetchInfiniteQuery(options)
+        assertEquals(InfiniteData(listOf("fetched-0"), listOf(0)), first)
+        client.invalidateQueries(QueryFilters(queryKey = key), refetchType = RefetchType.None)
+        val second = client.fetchInfiniteQuery(options)
+        assertEquals(1, calls)
+        assertSame(first, second)
+    }
+
+    @Test
+    fun TQ_queryClient_126_refetchQueriesThrowsWithThrowOnError() = runTest {
+        val client = testClient()
+        runCatching { client.fetchQuery(QueryOptions<String>(key1, retry = RetryPolicy.Never) { throw Boom("error") }) }
+        val error = assertFailsWith<Boom> { client.refetchQueries(QueryFilters(queryKey = key1), throwOnError = true) }
+        assertEquals("error", error.message)
+    }
+
+    @Test
+    fun TQ_queryClient_128_pausedQueryWithThrowOnErrorClearedSilently() = runTest {
+        val online = OnlineManager()
+        var unhandled: Throwable? = null
+        val client = testClient(online = online, errorHandler = { unhandled = it })
+        client.fetchQuery(QueryOptions(key1) { "data1" })
+        online.setOnline(false)
+        client.refetchQueries(QueryFilters(queryKey = key1), throwOnError = true) // a paused fetch is not awaited
+        assertEquals(FetchStatus.Paused, client.queryState(key1)!!.fetchStatus)
+        client.clear()
+        advance(0)
+        assertNull(unhandled)
+    }
+
+    @Test
+    fun TQ_queryClient_130_refetchQueriesSkipsStaticQueries() = runTest {
+        val client = testClient()
+        val counter = Counter("data1")
+        client.fetchQuery(QueryOptions(key, queryFn = counter.fn))
+        assertEquals(1, counter.calls)
+        val observer = QueryObserver(client, QueryOptions(key, staleTime = StaleTime.Static, queryFn = counter.fn))
+        observer.subscribe()
+        client.refetchQueries()
+        assertEquals(1, counter.calls)
+        observer.unsubscribe()
+    }
+
+    @Test
+    fun TQ_queryClient_137_invalidateAllSkipsInactiveSkipTokenQueries() = runTest {
+        val client = testClient()
+        val observer = QueryObserver(client, QueryOptions<String>(key, staleTime = StaleTime.Infinite, queryFn = skipToken))
+        client.setQueryData<String>(key) { "data1" }
+        observer.subscribe()
+        observer.unsubscribe()
+        assertEquals(1, client.queryState(key)!!.dataUpdateCount)
+        client.invalidateQueries(refetchType = RefetchType.All)
+        assertEquals(1, client.queryState(key)!!.dataUpdateCount)
+    }
+
+    @Test
+    fun TQ_queryClient_140_invalidateRefetchesStaticQueriesWithoutData() = runTest {
+        val client = testClient()
+        var calls = 0
+        val observer = QueryObserver(client, QueryOptions(key, staleTime = StaleTime.Static, retry = RetryPolicy.Never) {
+            calls++
+            if (calls == 1) throw Boom("error") else "data"
+        })
+        observer.subscribe()
+        runCurrent()
+        assertEquals(1, calls)
+        assertEquals(QueryStatus.Error, client.queryState(key)!!.status)
+        client.invalidateQueries(QueryFilters(queryKey = key))
+        assertEquals(2, calls)
+        assertEquals("data", client.getQueryData<String>(key))
+        observer.unsubscribe()
+    }
+
+    @Test
+    fun TQ_queryClient_141_invalidateDoesNotRefetchStaticQueries() = runTest {
+        val client = testClient()
+        val counter = Counter("data1")
+        client.fetchQuery(QueryOptions(key, queryFn = counter.fn))
+        val observer = QueryObserver(client, QueryOptions(key, staleTime = StaleTime.Static, queryFn = counter.fn))
+        observer.subscribe()
+        client.invalidateQueries()
+        assertEquals(1, counter.calls)
+        observer.unsubscribe()
+    }
+
+    @Test
+    fun TQ_queryClient_142_resetRefetchesActiveStaticQueries() = runTest {
+        val client = testClient()
+        val counter = Counter("data")
+        client.fetchQuery(QueryOptions(key, queryFn = counter.fn))
+        val observer = QueryObserver(client, QueryOptions(key, staleTime = StaleTime.Static, queryFn = counter.fn))
+        observer.subscribe()
+        assertEquals(1, counter.calls)
+        client.resetQueries(QueryFilters(queryKey = key))
+        assertEquals(2, counter.calls)
+        assertEquals("data", client.getQueryData<String>(key))
+        observer.unsubscribe()
+    }
+
+    @Test
+    fun TQ_queryClient_143_resetToInitialDataDoesNotRefetchStaticQueries() = runTest {
+        val client = testClient()
+        var calls = 0
+        val observer = QueryObserver(client, QueryOptions(key, staleTime = StaleTime.Static, initialData = 0) { calls++; 1 })
+        observer.subscribe()
+        client.setQueryData<Int>(key) { 2 }
+        client.resetQueries(QueryFilters(queryKey = key))
+        assertEquals(0, calls)
+        assertEquals(0, client.getQueryData<Int>(key))
+        observer.unsubscribe()
     }
 }

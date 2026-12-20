@@ -6,6 +6,10 @@ import Observation
 public protocol AnyQuery: AnyObject {
     /// The query key.
     var queryKey: QueryKey { get }
+    /// The cache identity of the key (W2-14): `queryKeyHashFn(queryKey)`, by default `queryKey.hash`.
+    var queryHash: String { get }
+    /// The `meta` of the latest options (W2-06).
+    var meta: QueryMeta? { get }
     /// Number of subscribed observers.
     var observerCount: Int { get }
     /// True with at least one observer.
@@ -26,8 +30,9 @@ public protocol AnyQuery: AnyObject {
 @MainActor
 protocol ManagedQuery: AnyQuery {
     var isDisabled: Bool { get }
+    var isStatic: Bool { get }
     func invalidate()
-    func startRefetch(cancelRefetch: Bool) -> Task<Void, Never>
+    func startRefetch(cancelRefetch: Bool) -> Task<(any Error)?, Never>
     func cancel()
     func reset()
     func destroy()
@@ -39,6 +44,7 @@ protocol ManagedQuery: AnyQuery {
 @MainActor
 protocol QueryObserverHandle: AnyObject {
     var isEnabled: Bool { get }
+    var isStaticObserver: Bool { get }
     var isResultStale: Bool { get }
     var wantsFocusRefetch: Bool { get }
     var wantsReconnectRefetch: Bool { get }
@@ -53,11 +59,14 @@ protocol QueryObserverHandle: AnyObject {
 public final class CachedQuery<T: Sendable>: ManagedQuery {
     /// The key.
     public let queryKey: QueryKey
+    /// The cache identity of the key (W2-14).
+    public let queryHash: String
     /// The current state; every write is delivered to observers.
     public private(set) var state: QueryState<T>
 
     @ObservationIgnored var options: ResolvedQueryOptions<T>
     @ObservationIgnored private let clock: any QueryClock
+    @ObservationIgnored private let focusManager: FocusManager
     @ObservationIgnored private let onlineManager: OnlineManager
     @ObservationIgnored weak var cache: QueryCache?
     @ObservationIgnored private var observers: [ObjectIdentifier: any QueryObserverHandle] = [:]
@@ -72,25 +81,37 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
     @ObservationIgnored private var retryStopped = false
     @ObservationIgnored private var gcTask: Task<Void, Never>?
     @ObservationIgnored private let pauseGate = SuspensionGate()
+    /// Bumped whenever a new data instance is stored; not when structural sharing keeps the old one (W2-13).
+    /// `select` is memoised per generation (W2-04).
+    @ObservationIgnored private(set) var dataGeneration = 0
 
-    init(options: ResolvedQueryOptions<T>, clock: any QueryClock, onlineManager: OnlineManager, cache: QueryCache) {
+    init(
+        options: ResolvedQueryOptions<T>, clock: any QueryClock, focusManager: FocusManager,
+        onlineManager: OnlineManager, cache: QueryCache
+    ) {
         self.queryKey = options.queryKey
+        self.queryHash = options.queryHash
         self.options = options
         self.clock = clock
+        self.focusManager = focusManager
         self.onlineManager = onlineManager
         self.cache = cache
         self.state = Self.initialState(options: options, now: clock.now())
     }
 
+    /// W2-02: function forms of `initialData` / `initialDataUpdatedAt` run here, once per use.
     static func initialState(options: ResolvedQueryOptions<T>, now: Int64) -> QueryState<T> {
         var state = QueryState<T>()
-        if let initial = options.initialData {
+        if let initial = options.initialData?.resolve() {
             state.data = initial
-            state.dataUpdatedAt = options.initialDataUpdatedAt ?? now
+            state.dataUpdatedAt = options.initialDataUpdatedAt?.resolve() ?? now
             state.status = .success
         }
         return state
     }
+
+    /// The `meta` of the latest options (W2-06).
+    public var meta: QueryMeta? { options.meta }
 
     // MARK: AnyQuery
 
@@ -114,10 +135,27 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
     }
 
     /// True when there is no data, the query is invalidated, or the data is at least `staleTime` old.
-    public func isStale(staleTime: QueryDuration) -> Bool {
-        guard state.data != nil, !state.isInvalidated else { return true }
-        guard let ms = staleTime.milliseconds else { return false }
+    /// `.static`: stale only without data (invalidation is ignored, W2-01).
+    public func isStale(staleTime: StaleTime) -> Bool {
+        guard state.data != nil else { return true }
+        guard case .duration(let duration) = staleTime else { return false }
+        if state.isInvalidated { return true }
+        guard let ms = duration.milliseconds else { return false }
         return clock.now() - state.dataUpdatedAt >= ms
+    }
+
+    /// Milliseconds until the data becomes stale by time, or nil when it never does (or already is).
+    func timeUntilStale(staleTime: StaleTime) -> Int64? {
+        guard state.data != nil, !state.isInvalidated, case .duration(let duration) = staleTime,
+              let ms = duration.milliseconds else { return nil }
+        let left = state.dataUpdatedAt + ms - clock.now()
+        return left > 0 ? left : nil
+    }
+
+    /// W2-01: bulk refetches skip a query that has data, no error, and an observer with `staleTime: .static`.
+    var isStatic: Bool {
+        guard state.data != nil, state.status != .error else { return false }
+        return observers.values.contains { $0.isStaticObserver }
     }
 
     /// Skipped by bulk refetches: every observer is disabled, or (with no observer) there is no query
@@ -130,8 +168,14 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
     /// True while a garbage-collection timer is scheduled.
     var hasGcTimer: Bool { gcTask != nil }
 
+    /// Whether a first attempt can start (`offlineFirst` and `always` start offline).
     func canFetch(networkMode: NetworkMode) -> Bool {
-        networkMode == .always || onlineManager.isOnline
+        networkMode != .online || onlineManager.isOnline
+    }
+
+    /// W2-07/W2-08: a retry continues only while focused and (unless `.always`) online.
+    private func canContinue(networkMode: NetworkMode) -> Bool {
+        focusManager.isFocused && (networkMode == .always || onlineManager.isOnline)
     }
 
     // MARK: Observers
@@ -213,23 +257,30 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         }
         newState.fetchDirection = direction
         setState(newState)
-        let context = FetchContext(queryKey: queryKey, data: state.data, direction: direction)
+        let client = cache?.client
+        let context = client.map {
+            FetchContext(queryKey: queryKey, client: $0, meta: opts.meta, data: state.data, direction: direction)
+        }
         let clock = self.clock
         let task = Task { [self] () async throws -> T in
             do {
+                guard let context else { throw CancellationError() }
                 let value = try await RetryRunner.run(
                     retry: opts.retry,
                     retryDelay: opts.retryDelay,
                     clock: clock,
-                    waitIfPaused: { try await self.waitIfPaused(id: id) },
+                    waitIfPaused: { isRetry in try await self.waitIfPaused(id: id, isRetry: isRetry) },
                     onFailure: { count, error in self.recordFailure(id: id, count: count, error: error) },
                     retryStopped: { self.currentFetch?.id == id && self.retryStopped },
                     attempt: { try await fetchFn(context) }
                 )
                 try Task.checkCancellation()
                 guard currentFetch?.id == id else { throw CancellationError() }
-                finishSuccess(value)
-                return value
+                // W2-13: a throwing custom structural sharing fails the fetch.
+                let shared = try opts.structuralSharing.apply(old: state.data, new: value)
+                if !shared.kept { dataGeneration += 1 }
+                finishSuccess(shared.data)
+                return shared.data
             } catch {
                 if currentFetch?.id == id {
                     if error is CancellationError || Task.isCancelled {
@@ -253,8 +304,11 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         return task
     }
 
-    private func waitIfPaused(id: Int) async throws {
-        while !canFetch(networkMode: options.networkMode) {
+    private func waitIfPaused(id: Int, isRetry: Bool) async throws {
+        func canRun() -> Bool {
+            isRetry ? canContinue(networkMode: options.networkMode) : canFetch(networkMode: options.networkMode)
+        }
+        while !canRun() {
             if currentFetch?.id == id, state.fetchStatus != .paused {
                 var s = state
                 s.fetchStatus = .paused
@@ -341,9 +395,12 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
 
     // MARK: Writes
 
+    /// A manual write (`setQueryData`). Structural sharing applies (W2-13); a throwing custom function keeps `data`.
     func setData(_ data: T, updatedAt: Int64? = nil) {
         var s = state
-        s.data = data
+        let shared = (try? options.structuralSharing.apply(old: state.data, new: data)) ?? (data: data, kept: false)
+        if !shared.kept { dataGeneration += 1 }
+        s.data = shared.data
         s.dataUpdatedAt = updatedAt ?? clock.now()
         s.status = .success
         s.error = nil
@@ -354,10 +411,11 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
 
     /// D11: `initialData` fills a query that has no data, even while a fetch is running.
     func fillInitialData(from options: ResolvedQueryOptions<T>) {
-        guard let initial = options.initialData, state.data == nil else { return }
+        guard state.data == nil, let initial = options.initialData?.resolve() else { return }
+        dataGeneration += 1
         var s = state
         s.data = initial
-        s.dataUpdatedAt = options.initialDataUpdatedAt ?? clock.now()
+        s.dataUpdatedAt = options.initialDataUpdatedAt?.resolve() ?? clock.now()
         s.status = .success
         s.error = nil
         setState(s)
@@ -370,9 +428,19 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         setState(s)
     }
 
-    func startRefetch(cancelRefetch: Bool) -> Task<Void, Never> {
+    /// Starts a refetch; the returned task gives the fetch error (nil on success or cancellation).
+    func startRefetch(cancelRefetch: Bool) -> Task<(any Error)?, Never> {
         let task = fetch(cancelRefetch: cancelRefetch)
-        return Task { _ = try? await task.value }
+        return Task {
+            do {
+                _ = try await task.value
+                return nil
+            } catch is CancellationError {
+                return nil
+            } catch {
+                return error
+            }
+        }
     }
 
     func cancel() {
@@ -382,6 +450,7 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
     func reset() {
         cancelFetch(silently: true)
         revertState = nil
+        dataGeneration += 1
         setState(Self.initialState(options: options, now: clock.now()))
     }
 
@@ -394,6 +463,7 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
     }
 
     func onFocus() {
+        pauseGate.resumeAll()
         if observers.values.contains(where: { $0.wantsFocusRefetch }) {
             fetch()
         }

@@ -257,7 +257,7 @@ final class ClientMethodTests: XCTestCase {
         XCTAssertTrue(values.contains(1))
 
         let mutationLatch = Latch()
-        let observer = MutationObserver(client: client, options: MutationOptions<Int, Int, Void>(mutationKey: ["save"], mutationFn: { value in
+        let observer = MutationObserver(client: client, options: MutationOptions<Int, Int, Void>(mutationKey: ["save"], mutationFn: { value, _ in
             try await mutationLatch.wait()
             return value
         }))

@@ -47,7 +47,7 @@ class TqCacheGcTest {
         val client = client()
         val key = queryKeyOf("observed")
         client.fetchQuery(QueryOptions(key) { "data" })
-        val observer = QueryObserver(client, QueryOptions<String>(key, staleTime = Duration.INFINITE))
+        val observer = QueryObserver(client, QueryOptions<String>(key, staleTime = StaleTime.Infinite))
         observer.subscribe()
         val removed = client.findQueries().single()
         assertFalse(removed.hasGcScheduled)

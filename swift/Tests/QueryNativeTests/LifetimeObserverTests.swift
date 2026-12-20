@@ -176,7 +176,7 @@ final class LifetimeObserverTests: XCTestCase {
         let olderCounter = Counter()
         var older = countingOptions(["old"], counter: olderCounter, staleTime: .milliseconds(1000)) { $0 * 100 }
         older.initialData = 5
-        older.initialDataUpdatedAt = env.clock.now() - 2000
+        older.initialDataUpdatedAt = .value(env.clock.now() - 2000)
         let olderObserver = QueryObserver(client: env.client, options: older)
         olderObserver.subscribe()
         await waitUntil { olderObserver.result.data == 100 }
@@ -267,13 +267,13 @@ final class LifetimeObserverTests: XCTestCase {
         await waitUntil { observer.result.isSuccess }
         XCTAssertEqual(observer.result.data, "todos for [\"todos\", 1]")
 
-        XCTAssertEqual(env.client.resolve(QueryOptions<String>(queryKey: ["todos", 1])).staleTime, .infinite)
-        XCTAssertEqual(env.client.resolve(QueryOptions<String>(queryKey: ["todos", "done"])).staleTime, .milliseconds(10))
+        XCTAssertEqual(env.client.resolve(QueryOptions<String>(queryKey: ["todos", 1])).staleTime.fixedValue, .infinite)
+        XCTAssertEqual(env.client.resolve(QueryOptions<String>(queryKey: ["todos", "done"])).staleTime.fixedValue, .milliseconds(10))
         XCTAssertEqual(
-            env.client.resolve(QueryOptions<String>(queryKey: ["todos", "done"], staleTime: .zero)).staleTime, .zero,
+            env.client.resolve(QueryOptions<String>(queryKey: ["todos", "done"], staleTime: .zero)).staleTime.fixedValue, .zero,
             "options passed to the call win"
         )
-        XCTAssertEqual(env.client.resolve(QueryOptions<String>(queryKey: ["other"])).staleTime, .zero)
+        XCTAssertEqual(env.client.resolve(QueryOptions<String>(queryKey: ["other"])).staleTime.fixedValue, .zero)
 
         let wrongType = QueryObserver(client: env.client, options: QueryOptions<Int>(queryKey: ["todos", 2]))
         wrongType.subscribe()

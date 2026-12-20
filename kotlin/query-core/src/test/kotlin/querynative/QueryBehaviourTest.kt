@@ -24,7 +24,7 @@ class QueryBehaviourTest {
 
     private val key = queryKeyOf("todos")
 
-    private fun options(api: FakeApi, key: QueryKey = this.key, staleTime: Duration? = null) =
+    private fun options(api: FakeApi, key: QueryKey = this.key, staleTime: StaleTime? = null) =
         QueryOptions(key, staleTime = staleTime) { api.get() }
 
     // ---- §2 keys (part of B01: equal keys are one entry) ----
@@ -76,8 +76,8 @@ class QueryBehaviourTest {
     fun B03_everyWriteReachesAllObservers() = runTest {
         val client = testClient()
         val api = FakeApi()
-        val a = QueryObserver(client, options(api, staleTime = Duration.INFINITE))
-        val b = QueryObserver(client, options(api, staleTime = Duration.INFINITE))
+        val a = QueryObserver(client, options(api, staleTime = StaleTime.Infinite))
+        val b = QueryObserver(client, options(api, staleTime = StaleTime.Infinite))
         a.subscribe()
         b.subscribe()
         advance(100)
@@ -101,7 +101,7 @@ class QueryBehaviourTest {
     @Test
     fun B04_equalResultsDoNotEmitAgain() = runTest {
         val client = testClient()
-        val emissions = record(client.watch(QueryOptions(key, staleTime = Duration.INFINITE) { delay(100); "same" }))
+        val emissions = record(client.watch(QueryOptions(key, staleTime = StaleTime.Infinite) { delay(100); "same" }))
         advance(100)
         val count = emissions.size
         assertEquals("same", emissions.last().data)
@@ -213,7 +213,7 @@ class QueryBehaviourTest {
     @Test
     fun B08_dataTurnsStaleAfterStaleTimeOrInvalidation() = runTest {
         val client = testClient()
-        val observer = QueryObserver(client, options(FakeApi(latency = 0), staleTime = 1.seconds))
+        val observer = QueryObserver(client, options(FakeApi(latency = 0), staleTime = StaleTime(1.seconds)))
         observer.subscribe()
         runCurrent()
         assertFalse(observer.result.value.isStale)
@@ -222,7 +222,7 @@ class QueryBehaviourTest {
         advance(1)
         assertTrue(observer.result.value.isStale)
 
-        val forever = QueryObserver(client, options(FakeApi(latency = 0), key = queryKeyOf("forever"), staleTime = Duration.INFINITE))
+        val forever = QueryObserver(client, options(FakeApi(latency = 0), key = queryKeyOf("forever"), staleTime = StaleTime.Infinite))
         forever.subscribe()
         runCurrent()
         advance(1_000_000)
@@ -238,18 +238,18 @@ class QueryBehaviourTest {
         client.fetchQuery(options(api))
         assertEquals(1, api.calls)
 
-        fun mount(mode: RefetchMode, staleTime: Duration) =
+        fun mount(mode: RefetchMode, staleTime: StaleTime) =
             QueryObserver(client, QueryOptions(key, staleTime = staleTime, refetchOnMount = mode) { api.get() })
                 .also { it.subscribe(); runCurrent() }
 
-        mount(RefetchMode.IfStale, 1.minutes) // fresh: no fetch
+        mount(RefetchMode.IfStale, StaleTime(1.minutes)) // fresh: no fetch
         assertEquals(1, api.calls)
-        mount(RefetchMode.Never, Duration.ZERO) // stale but never
+        mount(RefetchMode.Never, StaleTime(Duration.ZERO)) // stale but never
         assertEquals(1, api.calls)
-        mount(RefetchMode.Always, Duration.INFINITE) // fresh but always
+        mount(RefetchMode.Always, StaleTime(Duration.INFINITE)) // fresh but always
         assertEquals(2, api.calls)
         advance(1)
-        mount(RefetchMode.IfStale, Duration.ZERO) // stale
+        mount(RefetchMode.IfStale, StaleTime(Duration.ZERO)) // stale
         assertEquals(3, api.calls)
     }
 
@@ -483,7 +483,7 @@ class QueryBehaviourTest {
         val now = client.clock.now()
         val fresh = QueryObserver(
             client,
-            QueryOptions(key, staleTime = 1.seconds, initialData = "init", initialDataUpdatedAt = now) { api.get() },
+            QueryOptions(key, staleTime = StaleTime(1.seconds), initialData = "init", initialDataUpdatedAt = now) { api.get() },
         )
         fresh.subscribe()
         runCurrent()
@@ -494,7 +494,7 @@ class QueryBehaviourTest {
 
         val old = QueryObserver(
             client,
-            QueryOptions(queryKeyOf("old"), staleTime = 1.seconds, initialData = "init", initialDataUpdatedAt = now - 2000) {
+            QueryOptions(queryKeyOf("old"), staleTime = StaleTime(1.seconds), initialData = "init", initialDataUpdatedAt = now - 2000) {
                 api.get()
             },
         )
@@ -508,7 +508,7 @@ class QueryBehaviourTest {
     fun B20_placeholderDataIsShownButNotCached() = runTest {
         val client = testClient()
         val api = FakeApi()
-        val observer = QueryObserver(client, QueryOptions(queryKeyOf("item", 1), placeholderData = { "placeholder" }) { api.get() })
+        val observer = QueryObserver(client, QueryOptions(queryKeyOf("item", 1), placeholderData = { _, _ -> "placeholder" }) { api.get() })
         observer.subscribe()
         runCurrent()
         with(observer.result.value) {
@@ -522,7 +522,7 @@ class QueryBehaviourTest {
         assertFalse(observer.result.value.isPlaceholderData)
 
         // Function form: keep the previous data while the key changes.
-        observer.setOptions(QueryOptions(queryKeyOf("item", 2), placeholderData = { previous -> previous }) { api.get() })
+        observer.setOptions(QueryOptions(queryKeyOf("item", 2), placeholderData = { previous, _ -> previous }) { api.get() })
         runCurrent()
         with(observer.result.value) {
             assertEquals("v1", data)

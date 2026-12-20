@@ -39,20 +39,36 @@ public data class MutationDefaults(
 )
 
 /**
+ * What a mutation function and its hooks receive as their receiver (W2-06): the [client], the mutation's [meta] and
+ * its [mutationKey]. `MutationOptions<Todo, NewTodo, Unit>(meta = mapOf("a" to 1)) { vars -> api.add(vars, meta) }`.
+ */
+public class MutationFunctionContext internal constructor(
+    /** The client running the mutation. */
+    public val client: QueryClient,
+    /** The mutation's `meta` (current options), or null. */
+    public val meta: QueryMeta?,
+    /** The mutation's key, or null. */
+    public val mutationKey: QueryKey?,
+)
+
+/**
  * Options for a mutation (SPEC §7). Hooks may suspend; `onMutate`'s return value is the `context` passed to
- * the others. The function can be a trailing lambda: `MutationOptions<Todo, NewTodo, Unit> { api.add(it) }`.
+ * the others. The function and hooks run with a [MutationFunctionContext] receiver (W2-06).
+ * The function can be a trailing lambda: `MutationOptions<Todo, NewTodo, Unit> { api.add(it) }`.
  */
 public data class MutationOptions<TData, TVariables, TContext>(
     /** Optional key, for defaults and filters. */
     val mutationKey: QueryKey? = null,
     /** Runs before the function; returns the context (e.g. a snapshot for rollback). */
-    val onMutate: (suspend (variables: TVariables) -> TContext)? = null,
+    val onMutate: (suspend MutationFunctionContext.(variables: TVariables) -> TContext)? = null,
     /** Runs after success. */
-    val onSuccess: (suspend (data: TData, variables: TVariables, context: TContext?) -> Unit)? = null,
+    val onSuccess: (suspend MutationFunctionContext.(data: TData, variables: TVariables, context: TContext?) -> Unit)? = null,
     /** Runs after failure. */
-    val onError: (suspend (error: Throwable, variables: TVariables, context: TContext?) -> Unit)? = null,
+    val onError: (suspend MutationFunctionContext.(error: Throwable, variables: TVariables, context: TContext?) -> Unit)? = null,
     /** Runs after success or failure. */
-    val onSettled: (suspend (data: TData?, error: Throwable?, variables: TVariables, context: TContext?) -> Unit)? = null,
+    val onSettled: (
+        suspend MutationFunctionContext.(data: TData?, error: Throwable?, variables: TVariables, context: TContext?) -> Unit
+    )? = null,
     /** Retry policy; default no retry. */
     val retry: RetryPolicy? = null,
     /** Delay between retries. */
@@ -61,8 +77,10 @@ public data class MutationOptions<TData, TVariables, TContext>(
     val networkMode: NetworkMode? = null,
     /** Mutations with the same scope id run one at a time, in call order (B42). */
     val scope: String? = null,
+    /** Free-form metadata, readable as [Mutation.meta] and in the [MutationFunctionContext] (W2-06). */
+    val meta: QueryMeta? = null,
     /** Performs the write. */
-    val mutationFn: (suspend (variables: TVariables) -> TData)? = null,
+    val mutationFn: (suspend MutationFunctionContext.(variables: TVariables) -> TData)? = null,
 ) {
     /** These options overridden by every non-null field of [other]. */
     public fun mergedWith(other: MutationOptions<TData, TVariables, TContext>): MutationOptions<TData, TVariables, TContext> =
@@ -76,6 +94,7 @@ public data class MutationOptions<TData, TVariables, TContext>(
             retryDelay = other.retryDelay ?: retryDelay,
             networkMode = other.networkMode ?: networkMode,
             scope = other.scope ?: scope,
+            meta = other.meta ?: meta,
             mutationFn = other.mutationFn ?: mutationFn,
         )
 }
@@ -136,6 +155,12 @@ public class Mutation<TData, TVariables, TContext> internal constructor(
     /** Key from the options. */
     public val mutationKey: QueryKey? get() = options.mutationKey
 
+    /** `meta` from the current options; [MutationObserver.setOptions] updates it while running (W2-06, D22). */
+    public val meta: QueryMeta? get() = options.meta
+
+    /** A fresh context, so hooks see the current options' meta. */
+    private fun functionContext() = MutationFunctionContext(client, options.meta, options.mutationKey)
+
     /** Current state. */
     public val state: StateFlow<MutationState<TData, TVariables, TContext>>
 
@@ -145,7 +170,7 @@ public class Mutation<TData, TVariables, TContext> internal constructor(
             MutationState(
                 status = MutationStatus.Pending,
                 variables = variables,
-                isPaused = !scopeTurn.isCompleted || !client.canFetch(networkMode),
+                isPaused = !scopeTurn.isCompleted || !client.canStart(networkMode),
                 submittedAt = client.clock.now(),
             ),
         )
@@ -183,24 +208,26 @@ public class Mutation<TData, TVariables, TContext> internal constructor(
         var context: TContext? = null
         try {
             start.onMutate?.let { onMutate ->
-                context = onMutate(variables)
+                context = onMutate(functionContext(), variables)
                 update { it.copy(context = context) }
             }
             scopeTurn.await()
-            if (client.canFetch(networkMode)) update { it.copy(isPaused = false) }
+            if (client.canStart(networkMode)) update { it.copy(isPaused = false) }
             val fn = options.mutationFn ?: throw IllegalStateException("No mutationFn: pass one or use setMutationDefaults")
             val data = runWithRetry(
                 clock = client.clock,
                 retry = start.retry ?: RetryPolicy.Never,
                 retryDelay = start.retryDelay ?: RetryDelay.Exponential,
-                canRun = { client.canFetch(networkMode) },
-                awaitContinue = { client.awaitMutationContinue() },
+                canStart = { client.canStart(networkMode) },
+                // W2-08: retries also wait for focus. D33: resumePausedMutations() does not override the wait.
+                canContinue = { client.canContinue(networkMode) },
+                awaitContinue = { client.awaitContinue(networkMode) },
                 onPause = { update { it.copy(isPaused = true) } },
                 onContinue = { update { it.copy(isPaused = false) } },
                 onFail = { count, error -> update { it.copy(failureCount = count, failureReason = error) } },
-            ) { fn(variables) }
-            options.onSuccess?.invoke(data, variables, context)
-            options.onSettled?.invoke(data, null, variables, context)
+            ) { fn(functionContext(), variables) }
+            options.onSuccess?.invoke(functionContext(), data, variables, context)
+            options.onSettled?.invoke(functionContext(), data, null, variables, context)
             update {
                 it.copy(
                     status = MutationStatus.Success,
@@ -217,8 +244,8 @@ public class Mutation<TData, TVariables, TContext> internal constructor(
         } catch (e: Throwable) {
             try {
                 // D21: a throwing hook here keeps the mutation's error; the hook's error goes to the error handler.
-                runErrorPathHook { options.onError?.invoke(e, variables, context) }
-                runErrorPathHook { options.onSettled?.invoke(null, e, variables, context) }
+                runErrorPathHook { options.onError?.invoke(functionContext(), e, variables, context) }
+                runErrorPathHook { options.onSettled?.invoke(functionContext(), null, e, variables, context) }
             } finally {
                 update { it.copy(status = MutationStatus.Error, error = e, isPaused = false) }
             }

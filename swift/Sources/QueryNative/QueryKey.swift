@@ -79,6 +79,42 @@ extension QueryKeyPart {
     }
 }
 
+extension QueryKeyPart {
+    /// A stable, compact JSON-like string of the part; map keys are sorted (W2-14).
+    public var hash: String {
+        switch self {
+        case .string(let s): QueryKeyPart.quote(s)
+        case .int(let i): "\(i)"
+        case .double(let d): d == 0 ? "0.0" : "\(d)"
+        case .bool(let b): "\(b)"
+        case .null: "null"
+        case .list(let parts): "[" + parts.map(\.hash).joined(separator: ",") + "]"
+        case .map(let map):
+            "{" + map.keys.sorted().map { QueryKeyPart.quote($0) + ":" + map[$0]!.hash }.joined(separator: ",") + "}"
+        }
+    }
+
+    private static func quote(_ s: String) -> String {
+        var out = "\""
+        for scalar in s.unicodeScalars {
+            switch scalar {
+            case "\"": out += "\\\""
+            case "\\": out += "\\\\"
+            case "\n": out += "\\n"
+            case "\r": out += "\\r"
+            case "\t": out += "\\t"
+            default:
+                if scalar.value < 0x20 {
+                    out += String(format: "\\u%04x", scalar.value)
+                } else {
+                    out.unicodeScalars.append(scalar)
+                }
+            }
+        }
+        return out + "\""
+    }
+}
+
 extension QueryKeyPart: CustomStringConvertible {
     /// A JSON-like rendering of the part.
     public var description: String {
@@ -166,6 +202,12 @@ public struct QueryKey: Hashable, Sendable, ExpressibleByArrayLiteral, CustomStr
     /// Returns a new key with `part` appended.
     public func appending(_ part: some QueryKeyPartConvertible) -> QueryKey {
         QueryKey(parts + [part.queryKeyPart])
+    }
+
+    /// The default query hash (W2-14): a stable JSON-like string, e.g. `["todos",{"page":1}]`.
+    /// Equal keys have equal hashes; map key order does not matter.
+    public var hash: String {
+        "[" + parts.map(\.hash).joined(separator: ",") + "]"
     }
 
     /// A JSON-like rendering of the key.

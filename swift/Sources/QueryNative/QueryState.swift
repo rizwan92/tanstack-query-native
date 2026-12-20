@@ -75,6 +75,10 @@ public struct QueryResult<T: Sendable>: Sendable {
     public let isStale: Bool
     /// True once data or an error has been written (`setQueryData` counts).
     public let isFetched: Bool
+    /// True once data or an error has been written since this observer started watching the query (W2-11).
+    public let isFetchedAfterMount: Bool
+    /// The resolved `enabled` (false for a `.skip` query function) (W2-11).
+    public let isEnabled: Bool
     /// True after `invalidateQueries` until the next data write.
     public let isInvalidated: Bool
     /// Infinite queries: direction of the running (or last failed) page fetch.
@@ -84,7 +88,8 @@ public struct QueryResult<T: Sendable>: Sendable {
     init(
         data: T?, dataUpdatedAt: Int64, error: (any Error)?, errorUpdatedAt: Int64,
         failureCount: Int, failureReason: (any Error)?, status: QueryStatus, fetchStatus: FetchStatus,
-        isPlaceholderData: Bool, isStale: Bool, isFetched: Bool, isInvalidated: Bool,
+        isPlaceholderData: Bool, isStale: Bool, isFetched: Bool, isFetchedAfterMount: Bool, isEnabled: Bool,
+        isInvalidated: Bool,
         fetchDirection: FetchDirection?, refetchAction: (@MainActor @Sendable (Bool) async -> Void)?
     ) {
         self.data = data
@@ -98,6 +103,8 @@ public struct QueryResult<T: Sendable>: Sendable {
         self.isPlaceholderData = isPlaceholderData
         self.isStale = isStale
         self.isFetched = isFetched
+        self.isFetchedAfterMount = isFetchedAfterMount
+        self.isEnabled = isEnabled
         self.isInvalidated = isInvalidated
         self.fetchDirection = fetchDirection
         self.refetchAction = refetchAction
@@ -108,7 +115,7 @@ public struct QueryResult<T: Sendable>: Sendable {
         QueryResult(
             data: nil, dataUpdatedAt: 0, error: nil, errorUpdatedAt: 0, failureCount: 0, failureReason: nil,
             status: .pending, fetchStatus: .idle, isPlaceholderData: false, isStale: true, isFetched: false,
-            isInvalidated: false, fetchDirection: nil, refetchAction: nil
+            isFetchedAfterMount: false, isEnabled: true, isInvalidated: false, fetchDirection: nil, refetchAction: nil
         )
     }
 
@@ -153,6 +160,8 @@ public struct QueryResult<T: Sendable>: Sendable {
             && isPlaceholderData == other.isPlaceholderData
             && isStale == other.isStale
             && isFetched == other.isFetched
+            && isFetchedAfterMount == other.isFetchedAfterMount
+            && isEnabled == other.isEnabled
             && isInvalidated == other.isInvalidated
             && fetchDirection == other.fetchDirection
             && dynamicEquals(data, other.data)

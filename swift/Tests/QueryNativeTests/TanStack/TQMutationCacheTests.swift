@@ -12,8 +12,8 @@ final class TQMutationCacheTests: XCTestCase {
         env.online.setOnline(false)
         let observer = MutationObserver(client: env.client, options: MutationOptions<Int, String, String>(
             mutationKey: ["k"],
-            mutationFn: { _ in 5 },
-            onMutate: { _ in
+            mutationFn: { _, _ in 5 },
+            onMutate: { _, _ in
                 states.append("onMutate")
                 return "context"
             }

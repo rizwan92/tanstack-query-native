@@ -45,7 +45,7 @@ final class TQUtilsTests: XCTestCase {
     func test_TQ_utils_56_mutationWithoutKeyNeverMatchesKeyFilter() async {
         let env = TestEnv()
         let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(
-            mutationFn: { $0 }
+            mutationFn: { value, _ in value }
         ))
         _ = try? await observer.mutateAsync(1)
         let mutation = env.client.mutationCache.mutations[0]

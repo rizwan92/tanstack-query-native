@@ -10,18 +10,18 @@ final class MutationTests: XCTestCase {
         let fnLog = Box<[String]>([])
         let shouldFail = Box(false)
         let options = MutationOptions<String, Int, String>(
-            mutationFn: { value in
+            mutationFn: { value, _ in
                 fnLog.update { $0.append("fn \(value)") }
                 if shouldFail.value { throw TestError() }
                 return "saved \(value)"
             },
-            onMutate: { value in
+            onMutate: { value, _ in
                 log.append("onMutate \(value)")
                 return "ctx \(value)"
             },
-            onSuccess: { data, _, context in log.append("onSuccess \(data) \(context ?? "-")") },
-            onError: { _, _, context in log.append("onError \(context ?? "-")") },
-            onSettled: { data, error, _, context in
+            onSuccess: { data, _, context, _ in log.append("onSuccess \(data) \(context ?? "-")") },
+            onError: { _, _, context, _ in log.append("onError \(context ?? "-")") },
+            onSettled: { data, error, _, context, _ in
                 log.append("onSettled \(data ?? "nil") \(error == nil ? "ok" : "err") \(context ?? "-")")
             }
         )
@@ -61,13 +61,13 @@ final class MutationTests: XCTestCase {
         await waitUntil { todos.result.data == ["a"] }
 
         let observer = MutationObserver(client: client, options: MutationOptions<String, String, [String]>(
-            mutationFn: { _ in throw TestError("offline") },
-            onMutate: { title in
+            mutationFn: { _, _ in throw TestError("offline") },
+            onMutate: { title, _ in
                 let previous = client.getQueryData(["todos"], as: [String].self) ?? []
                 client.setQueryData(["todos"], previous + [title])
                 return previous
             },
-            onError: { _, _, previous in
+            onError: { _, _, previous, _ in
                 if let previous { client.setQueryData(["todos"], previous) }
             }
         ))
@@ -97,8 +97,8 @@ final class MutationTests: XCTestCase {
         latch.value = gate
         version.value = 2
         let observer = MutationObserver(client: client, options: MutationOptions<Int, Int, Void>(
-            mutationFn: { $0 },
-            onSuccess: { _, _, _ in await client.invalidateQueries(["todos"]) }
+            mutationFn: { value, _ in value },
+            onSuccess: { _, _, _, _ in await client.invalidateQueries(["todos"]) }
         ))
         observer.mutate(5)
         await waitUntil { gate.waiterCount == 1 }
@@ -113,7 +113,7 @@ final class MutationTests: XCTestCase {
     func test_B41_mutationsAreNotDeduplicated() async {
         let env = TestEnv()
         let counter = Counter()
-        let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(mutationFn: { _ in
+        let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(mutationFn: { _, _ in
             counter.increment()
         }))
         observer.mutate(1)
@@ -127,7 +127,7 @@ final class MutationTests: XCTestCase {
         let env = TestEnv()
         let started = Box<[Int]>([])
         let latches = [1: Latch(), 2: Latch()]
-        let scoped = MutationOptions<Int, Int, Void>(mutationFn: { value in
+        let scoped = MutationOptions<Int, Int, Void>(mutationFn: { value, _ in
             started.update { $0.append(value) }
             try await latches[value]!.wait()
             return value
@@ -150,7 +150,7 @@ final class MutationTests: XCTestCase {
 
         let parallelStarted = Box<[Int]>([])
         let gate = Latch()
-        let unscoped = MutationOptions<Int, Int, Void>(mutationFn: { value in
+        let unscoped = MutationOptions<Int, Int, Void>(mutationFn: { value, _ in
             parallelStarted.update { $0.append(value) }
             try await gate.wait()
             return value
@@ -167,7 +167,7 @@ final class MutationTests: XCTestCase {
     func test_B43_offlineMutationWaitsPaused() async {
         let env = TestEnv()
         let counter = Counter()
-        let options = MutationOptions<Int, Int, Void>(mutationFn: { value in
+        let options = MutationOptions<Int, Int, Void>(mutationFn: { value, _ in
             counter.increment()
             return value
         })
@@ -207,11 +207,11 @@ final class MutationTests: XCTestCase {
         let optionHook = Recorder<Int>()
         let perCall = Recorder<Int>()
         let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(
-            mutationFn: { value in
+            mutationFn: { value, _ in
                 try await latches[value]!.wait()
                 return value
             },
-            onSuccess: { data, _, _ in optionHook.append(data) }
+            onSuccess: { data, _, _, _ in optionHook.append(data) }
         ))
         observer.mutate(1, onSuccess: { data, _, _ in perCall.append(data) })
         observer.mutate(2, onSuccess: { data, _, _ in perCall.append(data) })
@@ -230,7 +230,7 @@ final class MutationTests: XCTestCase {
         let env = TestEnv()
         let attempts = Counter()
         env.client.setMutationDefaults(["todos"], MutationDefaults(
-            mutationFn: { variables in
+            mutationFn: { variables, _ in
                 if attempts.increment() == 1 { throw TestError() }
                 return "saved \(variables)"
             },
@@ -256,7 +256,7 @@ final class MutationTests: XCTestCase {
     func test_B46_resetReturnsToIdle() async {
         let env = TestEnv()
         let shouldFail = Box(false)
-        let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(mutationFn: { value in
+        let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(mutationFn: { value, _ in
             if shouldFail.value { throw TestError() }
             return value
         }))
@@ -281,9 +281,9 @@ final class MutationTests: XCTestCase {
         let statuses = Recorder<String>()
         let holder = Box<MutationObserver<Int, Int, Void>?>(nil)
         let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(
-            mutationFn: { $0 },
-            onSuccess: { _, _, _ in statuses.append("option.onSuccess \(holder.value!.status)") },
-            onSettled: { _, _, _, _ in statuses.append("option.onSettled \(holder.value!.status)") }
+            mutationFn: { value, _ in value },
+            onSuccess: { _, _, _, _ in statuses.append("option.onSuccess \(holder.value!.status)") },
+            onSettled: { _, _, _, _, _ in statuses.append("option.onSettled \(holder.value!.status)") }
         ))
         holder.value = observer
         observer.mutate(
@@ -301,10 +301,10 @@ final class MutationTests: XCTestCase {
         let env = TestEnv()
         let log = Recorder<String>()
         let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(
-            mutationFn: { $0 },
-            onSuccess: { _, _, _ in throw TestError("hook") },
-            onError: { error, _, _ in log.append("onError \((error as? TestError)?.message ?? "?")") },
-            onSettled: { data, _, _, _ in log.append("onSettled \(data.map(String.init) ?? "nil")") }
+            mutationFn: { value, _ in value },
+            onSuccess: { _, _, _, _ in throw TestError("hook") },
+            onError: { error, _, _, _ in log.append("onError \((error as? TestError)?.message ?? "?")") },
+            onSettled: { data, _, _, _, _ in log.append("onSettled \(data.map(String.init) ?? "nil")") }
         ))
         do {
             try await observer.mutateAsync(1)
@@ -315,7 +315,7 @@ final class MutationTests: XCTestCase {
         XCTAssertEqual(log.values, ["onError hook", "onSettled nil"])
         XCTAssertTrue(observer.isError)
 
-        let plain = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(mutationFn: { $0 }))
+        let plain = MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(mutationFn: { value, _ in value }))
         let after = Recorder<Int>()
         plain.mutate(2, onSuccess: { _, _, _ in throw TestError("ignored") }, onSettled: { data, _, _, _ in after.append(data ?? 0) })
         await waitUntil { after.count == 1 }

@@ -178,7 +178,7 @@ class SettledDetails2Test {
         val client = testClient()
         val calls = mutableMapOf<String, Int>()
         fun opts(name: String, enabled: Boolean? = null) =
-            QueryOptions(queryKeyOf(name), staleTime = Duration.INFINITE, enabled = enabled) {
+            QueryOptions(queryKeyOf(name), staleTime = StaleTime.Infinite, enabled = enabled) {
                 calls[name] = (calls[name] ?: 0) + 1
                 name
             }
@@ -229,14 +229,14 @@ class SettledDetails2Test {
         client.setQueryData<String>(key, updatedAt = client.clock.now() - 20) { "data" }
         val observer = QueryObserver(
             client,
-            QueryOptions<String>(key, enabled = false, staleTime = 10.milliseconds, refetchInterval = 10.milliseconds),
+            QueryOptions<String>(key, enabled = false, staleTime = StaleTime(10.milliseconds), refetchInterval = 10.milliseconds),
         )
         observer.subscribe()
         assertFalse(observer.result.value.isStale)
         assertFalse(observer.hasTimers)
         assertTrue(client.findQueries(QueryFilters(stale = true)).isEmpty())
 
-        val enabled = QueryObserver(client, QueryOptions(key, staleTime = 10.milliseconds) { "fresh" })
+        val enabled = QueryObserver(client, QueryOptions(key, staleTime = StaleTime(10.milliseconds)) { "fresh" })
         assertTrue(enabled.result.value.isStale)
     }
 
@@ -247,7 +247,7 @@ class SettledDetails2Test {
         var calls = 0
         val observer = QueryObserver(
             client,
-            QueryOptions(key, staleTime = 1.seconds, retry = RetryPolicy.Never) {
+            QueryOptions(key, staleTime = StaleTime(1.seconds), retry = RetryPolicy.Never) {
                 calls++
                 if (calls == 2) throw Boom()
                 "v$calls"

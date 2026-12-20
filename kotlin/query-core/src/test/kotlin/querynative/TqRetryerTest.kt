@@ -2,11 +2,15 @@ package querynative
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 
 /** Ports of TanStack `retryer.test.tsx` (commit 40991b1), through queries (the retryer is internal). */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -30,13 +34,13 @@ class TqRetryerTest {
         assertEquals(2, calls)
     }
 
-    /** `retry: true` is Wave 2; an always-true predicate gives the same unlimited retries. */
+    /** `retry: true` is [RetryPolicy.Always] (W2-09). */
     @Test
     fun TQ_retryer_5_defaultBackoffIsExponentialCappedAt30Seconds() = runTest {
         val client = testClient()
         val times = mutableListOf<Long>()
         val promise = async {
-            client.fetchQuery(QueryOptions(key, retry = { _, _ -> true }) {
+            client.fetchQuery(QueryOptions(key, retry = RetryPolicy.Always) {
                 times += client.clock.now()
                 if (times.size < 7) throw Boom("failed")
                 "success"
@@ -89,5 +93,69 @@ class TqRetryerTest {
         advance(5000)
         assertEquals("success", client.queryData(key))
         assertEquals(2, calls)
+    }
+
+    // ---- Wave 2 ----
+
+    private fun TestScope.cancelledRetryNeverPauses(setUnavailable: (QueryClient) -> Unit) {
+        val client = testClient(focus = FocusManager(), online = OnlineManager())
+        var calls = 0
+        launch {
+            runCatching {
+                client.fetchQuery(QueryOptions<String>(key, retry = RetryPolicy.times(1), retryDelay = RetryDelay.fixed(100.milliseconds)) {
+                    calls++
+                    throw Boom("synthetic failure")
+                })
+            }
+        }
+        runCurrent()
+        client.cancelQueries(key)
+        setUnavailable(client)
+        advance(100)
+        assertEquals(FetchStatus.Idle, client.queryState(key)!!.fetchStatus) // never paused
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun TQ_retryer_1_cancelledRetryDoesNotPauseOfflineOrUnfocused() = runTest {
+        cancelledRetryNeverPauses { it.onlineManager.setOnline(false) }
+        cancelledRetryNeverPauses { it.focusManager.setFocused(false) }
+    }
+
+    @Test
+    fun TQ_retryer_12_offlineFirstStartsOfflineButPausesTheRetry() = runTest {
+        val online = OnlineManager()
+        val client = testClient(online = online)
+        online.setOnline(false)
+        var calls = 0
+        launch {
+            client.fetchQuery(QueryOptions(key, networkMode = NetworkMode.OfflineFirst, retry = RetryPolicy.times(1)) {
+                calls++
+                if (calls == 1) throw Boom("failed") else "success"
+            })
+        }
+        advance(5000)
+        assertEquals(1, calls)
+        assertEquals(FetchStatus.Paused, client.queryState(key)!!.fetchStatus)
+        assertEquals(QueryStatus.Pending, client.queryState(key)!!.status)
+        online.setOnline(true) // let the paused fetch finish
+        runCurrent()
+        assertEquals(2, calls)
+    }
+
+    @Test
+    fun TQ_retryer_13_networkModeDecidesWhetherAFetchCanStartOffline() = runTest {
+        val online = OnlineManager()
+        val client = testClient(online = online)
+        online.setOnline(false)
+        val onlineMode = QueryObserver(client, QueryOptions(queryKeyOf("online")) { "" })
+        val offlineFirst = QueryObserver(client, QueryOptions(queryKeyOf("offlineFirst"), networkMode = NetworkMode.OfflineFirst) { "" })
+        onlineMode.subscribe()
+        offlineFirst.subscribe()
+        assertEquals(FetchStatus.Paused, onlineMode.result.value.fetchStatus)
+        assertEquals(FetchStatus.Fetching, offlineFirst.result.value.fetchStatus)
+        online.setOnline(true)
+        runCurrent()
+        assertTrue(onlineMode.result.value.isSuccess)
     }
 }

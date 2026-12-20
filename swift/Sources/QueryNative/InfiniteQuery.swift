@@ -26,6 +26,10 @@ public struct InfiniteQueryFunctionContext<Param: Sendable>: Sendable {
     public let pageParam: Param
     /// `forward` for first, next and refetched pages; `backward` for previous pages.
     public let direction: FetchDirection
+    /// The client that runs the fetch.
+    public let client: QueryClient
+    /// The query's `meta` (W2-06).
+    public let meta: QueryMeta?
 }
 
 /// Options for a paged ("load more") query.
@@ -34,6 +38,8 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
     public typealias NextParam = @Sendable (_ lastPage: Page, _ allPages: [Page], _ lastPageParam: Param, _ allPageParams: [Param]) -> Param?
     /// Computes the param before `firstPage`; `nil` = no previous page.
     public typealias PreviousParam = @Sendable (_ firstPage: Page, _ allPages: [Page], _ firstPageParam: Param, _ allPageParams: [Param]) -> Param?
+    /// A value or a function of the query (W2-02).
+    public typealias Option<Value: Sendable> = QueryOptionValue<Value, CachedQuery<InfiniteData<Page, Param>>>
 
     /// The key.
     public var queryKey: QueryKey
@@ -47,10 +53,12 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
     public var getPreviousPageParam: PreviousParam?
     /// Keep at most this many pages; fetching beyond drops pages from the other end. `nil` or 0 = no limit (D19).
     public var maxPages: Int?
+    /// True when the query function is `.skip` (W2-03).
+    public var isSkipped: Bool = false
     /// See `QueryOptions.enabled`.
-    public var enabled: Bool?
+    public var enabled: Option<Bool>?
     /// See `QueryOptions.staleTime`.
-    public var staleTime: QueryDuration?
+    public var staleTime: Option<StaleTime>?
     /// See `QueryOptions.gcTime`.
     public var gcTime: QueryDuration?
     /// See `QueryOptions.retry`.
@@ -58,19 +66,25 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
     /// See `QueryOptions.retryDelay`.
     public var retryDelay: RetryDelay?
     /// See `QueryOptions.refetchOnMount`.
-    public var refetchOnMount: RefetchTrigger?
+    public var refetchOnMount: Option<RefetchTrigger>?
     /// See `QueryOptions.refetchOnFocus`.
-    public var refetchOnFocus: RefetchTrigger?
+    public var refetchOnFocus: Option<RefetchTrigger>?
     /// See `QueryOptions.refetchOnReconnect`.
-    public var refetchOnReconnect: RefetchTrigger?
+    public var refetchOnReconnect: Option<RefetchTrigger>?
     /// See `QueryOptions.refetchInterval`.
-    public var refetchInterval: QueryDuration?
+    public var refetchInterval: Option<QueryDuration>?
     /// See `QueryOptions.networkMode`.
     public var networkMode: NetworkMode?
     /// See `QueryOptions.placeholderData`.
     public var placeholderData: PlaceholderData<InfiniteData<Page, Param>>?
     /// See `QueryOptions.cancelOnUnsubscribe`.
     public var cancelOnUnsubscribe: Bool?
+    /// See `QueryOptions.refetchIntervalInBackground`.
+    public var refetchIntervalInBackground: Bool?
+    /// See `QueryOptions.retryOnMount`.
+    public var retryOnMount: Bool?
+    /// See `QueryOptions.meta`; also passed to `queryFn` (W2-06).
+    public var meta: QueryMeta?
 
     /// Creates infinite query options.
     public init(
@@ -79,18 +93,21 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
         getNextPageParam: @escaping NextParam,
         getPreviousPageParam: PreviousParam? = nil,
         maxPages: Int? = nil,
-        enabled: Bool? = nil,
-        staleTime: QueryDuration? = nil,
+        enabled: Option<Bool>? = nil,
+        staleTime: Option<StaleTime>? = nil,
         gcTime: QueryDuration? = nil,
         retry: RetryPolicy? = nil,
         retryDelay: RetryDelay? = nil,
-        refetchOnMount: RefetchTrigger? = nil,
-        refetchOnFocus: RefetchTrigger? = nil,
-        refetchOnReconnect: RefetchTrigger? = nil,
-        refetchInterval: QueryDuration? = nil,
+        refetchOnMount: Option<RefetchTrigger>? = nil,
+        refetchOnFocus: Option<RefetchTrigger>? = nil,
+        refetchOnReconnect: Option<RefetchTrigger>? = nil,
+        refetchInterval: Option<QueryDuration>? = nil,
         networkMode: NetworkMode? = nil,
         placeholderData: PlaceholderData<InfiniteData<Page, Param>>? = nil,
         cancelOnUnsubscribe: Bool? = nil,
+        refetchIntervalInBackground: Bool? = nil,
+        retryOnMount: Bool? = nil,
+        meta: QueryMeta? = nil,
         queryFn: @escaping @Sendable (InfiniteQueryFunctionContext<Param>) async throws -> Page
     ) {
         self.queryKey = queryKey
@@ -111,6 +128,31 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
         self.networkMode = networkMode
         self.placeholderData = placeholderData
         self.cancelOnUnsubscribe = cancelOnUnsubscribe
+        self.refetchIntervalInBackground = refetchIntervalInBackground
+        self.retryOnMount = retryOnMount
+        self.meta = meta
+    }
+
+    /// Creates options whose query function is `.skip` (W2-03): only cached pages are shown.
+    public init(
+        queryKey: QueryKey,
+        initialPageParam: Param,
+        getNextPageParam: @escaping NextParam,
+        getPreviousPageParam: PreviousParam? = nil,
+        maxPages: Int? = nil,
+        enabled: Option<Bool>? = nil,
+        staleTime: Option<StaleTime>? = nil,
+        gcTime: QueryDuration? = nil,
+        meta: QueryMeta? = nil,
+        queryFn: SkipToken
+    ) {
+        self.init(
+            queryKey: queryKey, initialPageParam: initialPageParam, getNextPageParam: getNextPageParam,
+            getPreviousPageParam: getPreviousPageParam, maxPages: maxPages, enabled: enabled, staleTime: staleTime,
+            gcTime: gcTime, meta: meta,
+            queryFn: { context in throw QueryError.missingQueryFunction(context.queryKey) }
+        )
+        self.isSkipped = true
     }
 
     /// The equivalent plain query options (usable with `fetchQuery`, `prefetchQuery`, `getQueryData`).
@@ -119,8 +161,11 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
             queryKey: queryKey, enabled: enabled, staleTime: staleTime, gcTime: gcTime, retry: retry,
             retryDelay: retryDelay, refetchOnMount: refetchOnMount, refetchOnFocus: refetchOnFocus,
             refetchOnReconnect: refetchOnReconnect, refetchInterval: refetchInterval, networkMode: networkMode,
-            placeholderData: placeholderData, cancelOnUnsubscribe: cancelOnUnsubscribe
+            placeholderData: placeholderData, cancelOnUnsubscribe: cancelOnUnsubscribe,
+            refetchIntervalInBackground: refetchIntervalInBackground, retryOnMount: retryOnMount, meta: meta
         )
+        options.isSkipped = isSkipped
+        guard !isSkipped else { return options }
         options.fetchBehavior = Self.behavior(
             queryFn: queryFn, initialPageParam: initialPageParam, getNext: getNextPageParam,
             getPrevious: getPreviousPageParam, maxPages: maxPages
@@ -149,15 +194,20 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
     ) -> @Sendable (FetchContext<InfiniteData<Page, Param>>) async throws -> InfiniteData<Page, Param> {
         { context in
             let key = context.queryKey
+            let client = context.client
+            let meta = context.meta
+            func fetchPage(_ param: Param, _ direction: FetchDirection) async throws -> Page {
+                try await queryFn(.init(queryKey: key, pageParam: param, direction: direction, client: client, meta: meta))
+            }
             guard let old = context.data, let firstPage = old.pages.first, let lastPage = old.pages.last,
                   let firstParam = old.pageParams.first, let lastParam = old.pageParams.last else {
-                let page = try await queryFn(.init(queryKey: key, pageParam: initialPageParam, direction: .forward))
+                let page = try await fetchPage(initialPageParam, .forward)
                 return InfiniteData(pages: [page], pageParams: [initialPageParam])
             }
             switch context.direction {
             case .forward:
                 guard let param = getNext(lastPage, old.pages, lastParam, old.pageParams) else { return old }
-                let page = try await queryFn(.init(queryKey: key, pageParam: param, direction: .forward))
+                let page = try await fetchPage(param, .forward)
                 var pages = old.pages + [page]
                 var params = old.pageParams + [param]
                 if let maxPages, maxPages > 0, pages.count > maxPages {
@@ -169,7 +219,7 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
                 guard let getPrevious, let param = getPrevious(firstPage, old.pages, firstParam, old.pageParams) else {
                     return old
                 }
-                let page = try await queryFn(.init(queryKey: key, pageParam: param, direction: .backward))
+                let page = try await fetchPage(param, .backward)
                 var pages = [page] + old.pages
                 var params = [param] + old.pageParams
                 if let maxPages, maxPages > 0, pages.count > maxPages {
@@ -189,7 +239,7 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
                         }
                         param = next
                     }
-                    pages.append(try await queryFn(.init(queryKey: key, pageParam: param, direction: .forward)))
+                    pages.append(try await fetchPage(param, .forward))
                     params.append(param)
                 }
                 return InfiniteData(pages: pages, pageParams: params)

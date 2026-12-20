@@ -538,11 +538,13 @@ final class TQQueryTests: XCTestCase {
         XCTAssertEqual(query.state.dataUpdateCount, 0)
         XCTAssertEqual(observer.result.data, "initial-data")
         XCTAssertFalse(observer.result.isFetched)
+        XCTAssertFalse(observer.result.isFetchedAfterMount)
 
         await observer.refetch()
         XCTAssertEqual(query.state.dataUpdateCount, 1)
         XCTAssertEqual(query.state.data, "fetched-data")
         XCTAssertTrue(observer.result.isFetched)
+        XCTAssertTrue(observer.result.isFetchedAfterMount)
         latch.open()
         _ = try? await prefetch.value
     }

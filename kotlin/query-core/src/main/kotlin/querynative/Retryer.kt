@@ -5,15 +5,18 @@ import kotlinx.coroutines.isActive
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
- * Runs [block] with retries (SPEC B07) and network pauses (B18, B43), shared by queries and mutations.
- * Before every attempt, if [canRun] is false it calls [onPause], waits in [awaitContinue], then calls [onContinue].
- * [mayRetry] is checked after a failure and again after the retry delay: false ends the run with that failure (D20).
+ * Runs [block] with retries (SPEC B07) and pauses (B18, B43, W2-07, W2-08), shared by queries and mutations.
+ * The first attempt waits while [canStart] is false; every retry waits while [canContinue] is false. A wait calls
+ * [onPause], suspends in [awaitContinue], then calls [onContinue].
+ * [mayRetry] is checked after a failure and again after the retry delay: false ends the run with that failure (D20),
+ * so a stopped or cancelled retry never pauses.
  */
 internal suspend fun <T> runWithRetry(
     clock: QueryClock,
     retry: RetryPolicy,
     retryDelay: RetryDelay,
-    canRun: () -> Boolean,
+    canStart: () -> Boolean,
+    canContinue: () -> Boolean,
     awaitContinue: suspend () -> Unit,
     onPause: () -> Unit,
     onContinue: () -> Unit,
@@ -23,7 +26,7 @@ internal suspend fun <T> runWithRetry(
 ): T {
     var failures = 0
     while (true) {
-        if (!canRun()) {
+        if (!(if (failures == 0) canStart() else canContinue())) {
             onPause()
             awaitContinue()
             onContinue()
@@ -38,7 +41,8 @@ internal suspend fun <T> runWithRetry(
             failures++
             onFail(failures, e)
             if (!again || !mayRetry()) throw e
-            clock.sleep(retryDelay.delayFor(failures - 1, e).inWholeMilliseconds)
+            // A computed negative delay counts as no delay (W2-15 rejects only fixed negative delays).
+            clock.sleep(retryDelay.delayFor(failures - 1, e).inWholeMilliseconds.coerceAtLeast(0))
             if (!mayRetry()) throw e
         }
     }

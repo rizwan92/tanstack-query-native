@@ -51,13 +51,16 @@ public final class QueryClient {
         errorHandler: (@MainActor (any Error) -> Void)? = nil
     ) {
         let online = onlineManager ?? OnlineManager()
+        let focus = focusManager ?? FocusManager()
         self.defaultOptions = defaultOptions
         self.clock = clock
-        self.focusManager = focusManager ?? FocusManager()
+        self.focusManager = focus
         self.onlineManager = online
-        self.queryCache = QueryCache(clock: clock, onlineManager: online)
-        self.mutationCache = MutationCache(clock: clock, onlineManager: online)
+        self.queryCache = QueryCache(clock: clock, focusManager: focus, onlineManager: online)
+        self.mutationCache = MutationCache(clock: clock, focusManager: focus, onlineManager: online)
         self.mutationCache.errorHandler = errorHandler
+        self.queryCache.client = self
+        self.mutationCache.client = self
         mount()
     }
 
@@ -66,7 +69,10 @@ public final class QueryClient {
         guard managerSubscriptions.isEmpty else { return }
         managerSubscriptions = [
             focusManager.subscribe { [weak self] focused in
-                if focused { self?.queryCache.onFocus() }
+                guard focused, let self else { return }
+                // W2-08: retries paused while unfocused continue (mutations first, as on reconnect).
+                self.mutationCache.onFocus()
+                self.queryCache.onFocus()
             },
             onlineManager.subscribe { [weak self] online in
                 guard online, let self else { return }
@@ -124,46 +130,98 @@ public final class QueryClient {
         mutationDefaults.first { $0.key == prefixKey }?.defaults
     }
 
+    private func queryLayers(_ key: QueryKey) -> [QueryDefaults] {
+        [defaultOptions.queries] + queryDefaults.filter { key.starts(with: $0.key) }.map(\.defaults)
+    }
+
+    /// The cache hash of `key` under the matching `queryKeyHashFn` defaults (W2-14).
+    func queryHash(for key: QueryKey) -> String {
+        let hashFn = queryLayers(key).reversed().lazy.compactMap(\.queryKeyHashFn).first
+        return hashFn?(key) ?? key.hash
+    }
+
     /// `imperative`: `fetchQuery`-style calls default to `retry = 0` (D13).
     func resolve<T: Sendable>(_ options: QueryOptions<T>, imperative: Bool = false) -> ResolvedQueryOptions<T> {
-        let layers = [defaultOptions.queries]
-            + queryDefaults.filter { options.queryKey.starts(with: $0.key) }.map(\.defaults)
-            + [options.overrides]
+        let layers = queryLayers(options.queryKey)
         func pick<V>(_ keyPath: KeyPath<QueryDefaults, V?>) -> V? {
             for layer in layers.reversed() { if let value = layer[keyPath: keyPath] { return value } }
             return nil
         }
+        let erase: @MainActor @Sendable (CachedQuery<T>) -> any AnyQuery = { $0 }
+        func option<V>(
+            _ own: QueryOptionValue<V, CachedQuery<T>>?, _ keyPath: KeyPath<QueryDefaults, QueryOptionValue<V, any AnyQuery>?>
+        ) -> QueryOptionValue<V, CachedQuery<T>>? {
+            own ?? pick(keyPath)?.map(erase)
+        }
         var fetchFn: (@Sendable (FetchContext<T>) async throws -> T)?
-        if let behavior = options.fetchBehavior {
+        if options.isSkipped {
+            fetchFn = nil
+        } else if let behavior = options.fetchBehavior {
             fetchFn = behavior
         } else if let queryFn = options.queryFn {
-            fetchFn = { context in try await queryFn(QueryFunctionContext(queryKey: context.queryKey)) }
-        } else if let anyFn = layers.reversed().lazy.compactMap(\.queryFn).first {
             fetchFn = { context in
-                let value = try await anyFn(QueryFunctionContext(queryKey: context.queryKey))
+                try await queryFn(QueryFunctionContext(queryKey: context.queryKey, client: context.client, meta: context.meta))
+            }
+        } else if let anyFn = pick(\.queryFn) {
+            fetchFn = { context in
+                let value = try await anyFn(
+                    QueryFunctionContext(queryKey: context.queryKey, client: context.client, meta: context.meta)
+                )
                 guard let typed = value as? T else {
                     throw QueryError.typeMismatch(expected: "\(T.self)", actual: "\(type(of: value))")
                 }
                 return typed
             }
         }
+        var sharing: StructuralSharing<T> = .enabled
+        if let own = options.structuralSharing {
+            sharing = own
+        } else if let shared = pick(\.structuralSharing) {
+            switch shared {
+            case .enabled: sharing = .enabled
+            case .disabled: sharing = .disabled
+            case .custom(let fn):
+                sharing = .custom { old, new in
+                    let value = try fn(old.map { $0 as any Sendable }, new)
+                    guard let typed = value as? T else {
+                        throw QueryError.typeMismatch(expected: "\(T.self)", actual: "\(type(of: value))")
+                    }
+                    return typed
+                }
+            }
+        }
+        let hashFn = options.queryKeyHashFn ?? pick(\.queryKeyHashFn)
+        let staleTime = option(options.staleTime, \.staleTime) ?? .zero
+        let interval = option(options.refetchInterval, \.refetchInterval)
+        let retryDelay = options.retryDelay ?? pick(\.retryDelay) ?? .exponential
+        // W2-15: fixed durations are checked at the call; function results when they are evaluated.
+        _ = staleTime.fixedValue?.validated()
+        _ = interval?.fixedValue?.validated("refetchInterval")
+        retryDelay.validate()
         return ResolvedQueryOptions(
             queryKey: options.queryKey,
+            queryHash: hashFn?(options.queryKey) ?? options.queryKey.hash,
             fetchFn: fetchFn,
-            enabled: pick(\.enabled) ?? true,
-            staleTime: pick(\.staleTime) ?? .zero,
-            gcTime: pick(\.gcTime) ?? .minutes(5),
-            retry: pick(\.retry) ?? (imperative ? 0 : 3),
-            retryDelay: pick(\.retryDelay) ?? .exponential,
-            refetchOnMount: pick(\.refetchOnMount) ?? .ifStale,
-            refetchOnFocus: pick(\.refetchOnFocus) ?? .ifStale,
-            refetchOnReconnect: pick(\.refetchOnReconnect) ?? .ifStale,
-            refetchInterval: pick(\.refetchInterval),
-            networkMode: pick(\.networkMode) ?? .online,
+            isSkipped: options.isSkipped,
+            enabled: option(options.enabled, \.enabled) ?? true,
+            staleTime: staleTime,
+            gcTime: (options.gcTime ?? pick(\.gcTime) ?? .minutes(5)).validated("gcTime"),
+            retry: options.retry ?? pick(\.retry) ?? (imperative ? 0 : 3),
+            retryDelay: retryDelay,
+            refetchOnMount: option(options.refetchOnMount, \.refetchOnMount) ?? .ifStale,
+            refetchOnFocus: option(options.refetchOnFocus, \.refetchOnFocus) ?? .ifStale,
+            refetchOnReconnect: option(options.refetchOnReconnect, \.refetchOnReconnect) ?? .ifStale,
+            refetchInterval: interval,
+            refetchIntervalInBackground: options.refetchIntervalInBackground ?? pick(\.refetchIntervalInBackground) ?? false,
+            networkMode: options.networkMode ?? pick(\.networkMode) ?? .online,
             initialData: options.initialData,
             initialDataUpdatedAt: options.initialDataUpdatedAt,
             placeholderData: options.placeholderData,
-            cancelOnUnsubscribe: pick(\.cancelOnUnsubscribe) ?? false
+            cancelOnUnsubscribe: options.cancelOnUnsubscribe ?? pick(\.cancelOnUnsubscribe) ?? false,
+            retryOnMount: options.retryOnMount ?? pick(\.retryOnMount) ?? true,
+            throwOnError: options.throwOnError ?? pick(\.throwOnError)?.map(erase) ?? false,
+            meta: options.meta ?? pick(\.meta),
+            structuralSharing: sharing
         )
     }
 
@@ -175,7 +233,8 @@ public final class QueryClient {
             layers += mutationDefaults.filter { key.starts(with: $0.key) }.map(\.defaults)
         }
         layers.append(MutationDefaults(
-            retry: options.retry, retryDelay: options.retryDelay, networkMode: options.networkMode, gcTime: options.gcTime
+            retry: options.retry, retryDelay: options.retryDelay, networkMode: options.networkMode,
+            gcTime: options.gcTime, meta: options.meta
         ))
         func pick<V>(_ keyPath: KeyPath<MutationDefaults, V?>) -> V? {
             for layer in layers.reversed() { if let value = layer[keyPath: keyPath] { return value } }
@@ -183,21 +242,24 @@ public final class QueryClient {
         }
         var fn = options.mutationFn
         if fn == nil, let anyFn = layers.reversed().lazy.compactMap(\.mutationFn).first {
-            fn = { variables in
-                let value = try await anyFn(variables)
+            fn = { variables, context in
+                let value = try await anyFn(variables, context)
                 guard let typed = value as? Data else {
                     throw QueryError.typeMismatch(expected: "\(Data.self)", actual: "\(type(of: value))")
                 }
                 return typed
             }
         }
+        let retryDelay = pick(\.retryDelay) ?? .exponential
+        retryDelay.validate()
         return ResolvedMutationOptions(
             options: options,
             mutationFn: fn,
+            meta: pick(\.meta),
             retry: pick(\.retry) ?? 0,
-            retryDelay: pick(\.retryDelay) ?? .exponential,
+            retryDelay: retryDelay,
             networkMode: pick(\.networkMode) ?? .online,
-            gcTime: pick(\.gcTime) ?? .minutes(5)
+            gcTime: (pick(\.gcTime) ?? .minutes(5)).validated("gcTime")
         )
     }
 
@@ -236,12 +298,21 @@ public final class QueryClient {
     /// Returns cached data if fresh, else fetches (deduplicated) and returns it or throws (B26).
     /// Retries default to 0 unless the options or defaults set `retry` (D13).
     public func fetchQuery<T: Sendable>(_ options: QueryOptions<T>) async throws -> T {
+        try await fetchQuery(options, select: { $0 })
+    }
+
+    /// `fetchQuery` that returns `select(data)` (the cache keeps the raw data). A `.skip` query function returns
+    /// fresh or static cached data; otherwise it throws `missingQueryFunction` and the query goes to `error`,
+    /// keeping its data (W2-03).
+    public func fetchQuery<T: Sendable, S>(
+        _ options: QueryOptions<T>, select: @Sendable (T) throws -> S
+    ) async throws -> S {
         let resolved = resolve(options, imperative: true)
         let query = queryCache.build(resolved)
-        if let data = query.state.data, !query.isStale(staleTime: resolved.staleTime) {
-            return data
+        if let data = query.state.data, !query.isStale(staleTime: resolved.staleTime(query)) {
+            return try select(data)
         }
-        return try await query.fetch(options: resolved).value
+        return try select(await query.fetch(options: resolved).value)
     }
 
     /// Like `fetchQuery`, but never throws and returns nothing.
@@ -254,6 +325,7 @@ public final class QueryClient {
         let resolved = resolve(options, imperative: true)
         let query = queryCache.build(resolved)
         if let data = query.state.data { return data }
+        if resolved.isSkipped { throw QueryError.missingQueryFunction(options.queryKey) }
         return try await query.fetch(options: resolved).value
     }
 
@@ -262,6 +334,17 @@ public final class QueryClient {
     /// Marks matching queries invalidated and refetches them by `refetchType` (default `.active`).
     /// Returns when those refetches finish (B27).
     public func invalidateQueries(_ filters: QueryFilters = QueryFilters(), refetchType: RefetchType = .active) async {
+        try? await invalidate(filters, refetchType: refetchType, throwOnError: false)
+    }
+
+    /// `invalidateQueries` that throws the first refetch error when `throwOnError` is true (W2-05).
+    public func invalidateQueries(
+        _ filters: QueryFilters = QueryFilters(), refetchType: RefetchType = .active, throwOnError: Bool
+    ) async throws {
+        try await invalidate(filters, refetchType: refetchType, throwOnError: throwOnError)
+    }
+
+    private func invalidate(_ filters: QueryFilters, refetchType: RefetchType, throwOnError: Bool) async throws {
         let matching = queryCache.findAll(filters)
         matching.forEach { $0.invalidate() }
         let toRefetch: [any ManagedQuery]
@@ -271,7 +354,7 @@ public final class QueryClient {
         case .inactive: toRefetch = matching.filter { !$0.isActive }
         case .all: toRefetch = matching
         }
-        await refetch(toRefetch, cancelRefetch: true)
+        try await refetch(toRefetch, cancelRefetch: true, throwOnError: throwOnError)
     }
 
     /// `invalidateQueries` for a key prefix (or exact key).
@@ -280,9 +363,16 @@ public final class QueryClient {
     }
 
     /// Refetches matching queries without invalidating them (B28). With no `type` it refetches active and
-    /// inactive queries, skipping disabled ones and ones without a query function (D24).
+    /// inactive queries, skipping disabled ones, ones without a query function (D24) and static ones (W2-01).
     public func refetchQueries(_ filters: QueryFilters = QueryFilters(), cancelRefetch: Bool = true) async {
-        await refetch(queryCache.findAll(filters), cancelRefetch: cancelRefetch)
+        try? await refetch(queryCache.findAll(filters), cancelRefetch: cancelRefetch, throwOnError: false)
+    }
+
+    /// `refetchQueries` that throws the first refetch error when `throwOnError` is true (W2-05).
+    public func refetchQueries(
+        _ filters: QueryFilters = QueryFilters(), cancelRefetch: Bool = true, throwOnError: Bool
+    ) async throws {
+        try await refetch(queryCache.findAll(filters), cancelRefetch: cancelRefetch, throwOnError: throwOnError)
     }
 
     /// `refetchQueries` for a key prefix (or exact key).
@@ -291,13 +381,17 @@ public final class QueryClient {
     }
 
     /// Starts the refetches and waits for them, except for paused ones (offline), which return at once.
-    private func refetch(_ queries: [any ManagedQuery], cancelRefetch: Bool) async {
-        var tasks: [Task<Void, Never>] = []
-        for query in queries where !query.isDisabled {
+    private func refetch(_ queries: [any ManagedQuery], cancelRefetch: Bool, throwOnError: Bool) async throws {
+        var tasks: [Task<(any Error)?, Never>] = []
+        for query in queries where !query.isDisabled && !query.isStatic {
             let task = query.startRefetch(cancelRefetch: cancelRefetch)
             if query.fetchStatus != .paused { tasks.append(task) }
         }
-        for task in tasks { await task.value }
+        var firstError: (any Error)?
+        for task in tasks {
+            if let error = await task.value, firstError == nil { firstError = error }
+        }
+        if throwOnError, let firstError { throw firstError }
     }
 
     /// Cancels running fetches of matching queries; each returns to its state before the fetch (B16).
@@ -322,9 +416,14 @@ public final class QueryClient {
 
     /// Puts matching queries back to their initial state and refetches the active ones (B30).
     public func resetQueries(_ filters: QueryFilters = QueryFilters()) async {
+        try? await resetQueries(filters, throwOnError: false)
+    }
+
+    /// `resetQueries` that throws the first refetch error when `throwOnError` is true (W2-05).
+    public func resetQueries(_ filters: QueryFilters = QueryFilters(), throwOnError: Bool) async throws {
         let matching = queryCache.findAll(filters)
         matching.forEach { $0.reset() }
-        await refetch(matching.filter { $0.isActive }, cancelRefetch: true)
+        try await refetch(matching.filter { $0.isActive }, cancelRefetch: true, throwOnError: throwOnError)
     }
 
     /// `resetQueries` for a key prefix (or exact key).
@@ -369,7 +468,7 @@ public final class QueryClient {
 
     /// A stream of selected results for `options`.
     public func watch<T: Sendable, S: Sendable>(
-        _ options: QueryOptions<T>, select: @escaping @Sendable (T) -> S
+        _ options: QueryOptions<T>, select: @escaping @Sendable (T) throws -> S
     ) -> QueryStream<QueryResult<S>> {
         QueryStream { [self] emit in
             let observer = QueryObserver(client: self, options: options, select: select)

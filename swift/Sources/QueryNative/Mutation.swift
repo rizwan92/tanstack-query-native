@@ -47,10 +47,27 @@ public struct MutationState<Data: Sendable, Variables: Sendable, Context: Sendab
     public var isError: Bool { status == .error }
 }
 
+/// What a mutation function and its option hooks receive (W2-06).
+public struct MutationFunctionContext: Sendable {
+    /// The client that runs the mutation.
+    public let client: QueryClient
+    /// The mutation's `meta`.
+    public let meta: QueryMeta?
+    /// The mutation's key, if any.
+    public let mutationKey: QueryKey?
+
+    /// Creates a context.
+    public init(client: QueryClient, meta: QueryMeta? = nil, mutationKey: QueryKey? = nil) {
+        self.client = client
+        self.meta = meta
+        self.mutationKey = mutationKey
+    }
+}
+
 /// Untyped mutation options used as defaults (client-wide or by mutation-key prefix). `nil` = not set.
 public struct MutationDefaults: Sendable {
     /// A default mutation function; it receives the variables and must return the mutation's data type.
-    public var mutationFn: (@Sendable (any Sendable) async throws -> any Sendable)?
+    public var mutationFn: (@Sendable (any Sendable, MutationFunctionContext) async throws -> any Sendable)?
     /// See `MutationOptions.retry`.
     public var retry: RetryPolicy?
     /// See `MutationOptions.retryDelay`.
@@ -59,61 +76,80 @@ public struct MutationDefaults: Sendable {
     public var networkMode: NetworkMode?
     /// See `MutationOptions.gcTime`.
     public var gcTime: QueryDuration?
+    /// See `MutationOptions.meta`.
+    public var meta: QueryMeta?
 
     /// Creates mutation defaults; every field is optional.
     public init(
-        mutationFn: (@Sendable (any Sendable) async throws -> any Sendable)? = nil,
+        mutationFn: (@Sendable (any Sendable, MutationFunctionContext) async throws -> any Sendable)? = nil,
         retry: RetryPolicy? = nil,
         retryDelay: RetryDelay? = nil,
         networkMode: NetworkMode? = nil,
-        gcTime: QueryDuration? = nil
+        gcTime: QueryDuration? = nil,
+        meta: QueryMeta? = nil
     ) {
         self.mutationFn = mutationFn
         self.retry = retry
         self.retryDelay = retryDelay
         self.networkMode = networkMode
         self.gcTime = gcTime
+        self.meta = meta
     }
 }
 
 /// Options for a mutation (a write to the server). Hooks run on the main actor and may be `async`.
+/// The function and every option hook also get a `MutationFunctionContext` (`client`, `meta`, `mutationKey`).
 public struct MutationOptions<Data: Sendable, Variables: Sendable, Context: Sendable>: Sendable {
+    /// The write: `(variables, context)`. Runs off the main actor.
+    public typealias MutationFn = @Sendable (Variables, MutationFunctionContext) async throws -> Data
+    /// `(variables, context)`; returns the `onMutate` result passed to the other hooks.
+    public typealias OnMutate = @MainActor @Sendable (Variables, MutationFunctionContext) async throws -> Context
+    /// `(data, variables, onMutateResult, context)`.
+    public typealias OnSuccess = @MainActor @Sendable (Data, Variables, Context?, MutationFunctionContext) async throws -> Void
+    /// `(error, variables, onMutateResult, context)`.
+    public typealias OnError = @MainActor @Sendable (any Error, Variables, Context?, MutationFunctionContext) async throws -> Void
+    /// `(data, error, variables, onMutateResult, context)`.
+    public typealias OnSettled = @MainActor @Sendable (Data?, (any Error)?, Variables, Context?, MutationFunctionContext) async throws -> Void
+
     /// Optional key, used by `setMutationDefaults` and `MutationFilters`.
     public var mutationKey: QueryKey?
     /// The write. Runs off the main actor. May come from defaults instead.
-    public var mutationFn: (@Sendable (Variables) async throws -> Data)?
-    /// Runs before the function; its return value becomes `context` (optimistic update).
-    public var onMutate: (@MainActor @Sendable (Variables) async throws -> Context)?
+    public var mutationFn: MutationFn?
+    /// Runs before the function; its return value becomes the `onMutate` result (optimistic update).
+    public var onMutate: OnMutate?
     /// Runs after success, before the mutation reports `success`. Throwing sends the mutation down the error path.
-    public var onSuccess: (@MainActor @Sendable (Data, Variables, Context?) async throws -> Void)?
-    /// Runs after failure (rollback with `context`).
-    public var onError: (@MainActor @Sendable (any Error, Variables, Context?) async throws -> Void)?
+    public var onSuccess: OnSuccess?
+    /// Runs after failure (rollback with the `onMutate` result).
+    public var onError: OnError?
     /// Runs after `onSuccess` or `onError`. Throwing after success sends the mutation down the error path.
-    public var onSettled: (@MainActor @Sendable (Data?, (any Error)?, Variables, Context?) async throws -> Void)?
+    public var onSettled: OnSettled?
     /// Retries. Default 0.
     public var retry: RetryPolicy?
     /// Wait before each retry. Default exponential.
     public var retryDelay: RetryDelay?
-    /// `.online` (default): waits paused while offline.
+    /// `.online` (default): waits paused while offline. `.offlineFirst`: the first attempt runs offline.
     public var networkMode: NetworkMode?
     /// Mutations with the same scope id run one at a time, in call order.
     public var scope: String?
     /// How long a finished, unobserved mutation stays in the cache. Default 5 minutes.
     public var gcTime: QueryDuration?
+    /// Free-form data, readable as `mutation.meta` and in the function context (W2-06).
+    public var meta: QueryMeta?
 
     /// Creates mutation options.
     public init(
         mutationKey: QueryKey? = nil,
-        mutationFn: (@Sendable (Variables) async throws -> Data)? = nil,
-        onMutate: (@MainActor @Sendable (Variables) async throws -> Context)? = nil,
-        onSuccess: (@MainActor @Sendable (Data, Variables, Context?) async throws -> Void)? = nil,
-        onError: (@MainActor @Sendable (any Error, Variables, Context?) async throws -> Void)? = nil,
-        onSettled: (@MainActor @Sendable (Data?, (any Error)?, Variables, Context?) async throws -> Void)? = nil,
+        mutationFn: MutationFn? = nil,
+        onMutate: OnMutate? = nil,
+        onSuccess: OnSuccess? = nil,
+        onError: OnError? = nil,
+        onSettled: OnSettled? = nil,
         retry: RetryPolicy? = nil,
         retryDelay: RetryDelay? = nil,
         networkMode: NetworkMode? = nil,
         scope: String? = nil,
-        gcTime: QueryDuration? = nil
+        gcTime: QueryDuration? = nil,
+        meta: QueryMeta? = nil
     ) {
         self.mutationKey = mutationKey
         self.mutationFn = mutationFn
@@ -126,27 +162,29 @@ public struct MutationOptions<Data: Sendable, Variables: Sendable, Context: Send
         self.networkMode = networkMode
         self.scope = scope
         self.gcTime = gcTime
+        self.meta = meta
     }
 }
 
 extension MutationOptions where Context == Void {
-    /// Creates mutation options without `onMutate` (no context).
+    /// Creates mutation options without `onMutate` (no `onMutate` result).
     public init(
         mutationKey: QueryKey? = nil,
-        mutationFn: (@Sendable (Variables) async throws -> Data)? = nil,
-        onSuccess: (@MainActor @Sendable (Data, Variables, Context?) async throws -> Void)? = nil,
-        onError: (@MainActor @Sendable (any Error, Variables, Context?) async throws -> Void)? = nil,
-        onSettled: (@MainActor @Sendable (Data?, (any Error)?, Variables, Context?) async throws -> Void)? = nil,
+        mutationFn: MutationFn? = nil,
+        onSuccess: OnSuccess? = nil,
+        onError: OnError? = nil,
+        onSettled: OnSettled? = nil,
         retry: RetryPolicy? = nil,
         retryDelay: RetryDelay? = nil,
         networkMode: NetworkMode? = nil,
         scope: String? = nil,
-        gcTime: QueryDuration? = nil
+        gcTime: QueryDuration? = nil,
+        meta: QueryMeta? = nil
     ) {
         self.init(
             mutationKey: mutationKey, mutationFn: mutationFn, onMutate: nil, onSuccess: onSuccess,
             onError: onError, onSettled: onSettled, retry: retry, retryDelay: retryDelay,
-            networkMode: networkMode, scope: scope, gcTime: gcTime
+            networkMode: networkMode, scope: scope, gcTime: gcTime, meta: meta
         )
     }
 }
@@ -154,7 +192,8 @@ extension MutationOptions where Context == Void {
 /// Internal: mutation options after applying defaults.
 struct ResolvedMutationOptions<Data: Sendable, Variables: Sendable, Context: Sendable>: Sendable {
     var options: MutationOptions<Data, Variables, Context>
-    var mutationFn: (@Sendable (Variables) async throws -> Data)?
+    var mutationFn: (@Sendable (Variables, MutationFunctionContext) async throws -> Data)?
+    var meta: QueryMeta?
     var retry: RetryPolicy
     var retryDelay: RetryDelay
     var networkMode: NetworkMode
@@ -170,6 +209,8 @@ public protocol AnyMutation: AnyObject {
     var mutationKey: QueryKey? { get }
     /// The scope id, if any.
     var scope: String? { get }
+    /// The `meta` of the mutation's options (W2-06).
+    var meta: QueryMeta? { get }
     /// The status.
     var status: MutationStatus { get }
     /// True while waiting for the network or its scope.
@@ -179,6 +220,7 @@ public protocol AnyMutation: AnyObject {
 @MainActor
 protocol ManagedMutation: AnyMutation {
     func wake(force: Bool)
+    func wakeForFocus()
     func waitUntilSettled() async
     func destroy()
 }
@@ -232,6 +274,7 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
     @ObservationIgnored private(set) var resolved: ResolvedMutationOptions<Data, Variables, Context>
     @ObservationIgnored weak var cache: MutationCache?
     @ObservationIgnored private let clock: any QueryClock
+    @ObservationIgnored private let focusManager: FocusManager
     @ObservationIgnored private let onlineManager: OnlineManager
     @ObservationIgnored private let listeners = ListenerSet<Void>()
     @ObservationIgnored private let gate = SuspensionGate()
@@ -245,11 +288,12 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
 
     init(
         id: Int, resolved: ResolvedMutationOptions<Data, Variables, Context>, clock: any QueryClock,
-        onlineManager: OnlineManager, cache: MutationCache
+        focusManager: FocusManager, onlineManager: OnlineManager, cache: MutationCache
     ) {
         self.mutationID = id
         self.resolved = resolved
         self.clock = clock
+        self.focusManager = focusManager
         self.onlineManager = onlineManager
         self.cache = cache
     }
@@ -258,6 +302,8 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
     public var mutationKey: QueryKey? { resolved.options.mutationKey }
     /// The scope id, if any.
     public var scope: String? { resolved.options.scope }
+    /// The `meta` of the mutation's options (W2-06). Updated by the observer while the mutation is pending.
+    public var meta: QueryMeta? { resolved.meta }
     /// The status.
     public var status: MutationStatus { state.status }
     /// True while waiting.
@@ -277,17 +323,31 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
         cache?.notify()
     }
 
-    private var canRun: Bool {
-        let networkOK = resolved.networkMode == .always || onlineManager.isOnline || forceRun
+    /// The first attempt waits for the network (`online`) and its scope.
+    private var canStart: Bool {
+        let networkOK = resolved.networkMode != .online || onlineManager.isOnline || forceRun
         return networkOK && (cache?.isFirstInScope(self) ?? true)
     }
 
-    /// D22: a running mutation uses the hooks of the latest options its observer was given.
+    /// W2-07/W2-08: a retry also waits while unfocused, and (unless `always`) while offline.
+    private var canContinue: Bool {
+        let networkOK = resolved.networkMode == .always || onlineManager.isOnline
+        return focusManager.isFocused && networkOK && (cache?.isFirstInScope(self) ?? true)
+    }
+
+    /// D22: a running mutation uses the hooks and `meta` of the latest options its observer was given.
     func updateHooks(from options: MutationOptions<Data, Variables, Context>) {
         resolved.options.onMutate = options.onMutate
         resolved.options.onSuccess = options.onSuccess
         resolved.options.onError = options.onError
         resolved.options.onSettled = options.onSettled
+        if let meta = options.meta { resolved.meta = meta }
+    }
+
+    private var functionContext: MutationFunctionContext? {
+        cache?.client.map {
+            MutationFunctionContext(client: $0, meta: resolved.meta, mutationKey: resolved.options.mutationKey)
+        }
     }
 
     /// Puts the mutation in `pending` at once (called synchronously by `mutate`), before any scheduling.
@@ -297,7 +357,7 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
         start.status = .pending
         start.variables = variables
         start.submittedAt = clock.now()
-        start.isPaused = !canRun
+        start.isPaused = !canStart
         setState(start)
     }
 
@@ -305,9 +365,10 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
     func execute(_ variables: Variables) async throws -> Data {
         begin(variables)
         var context: Context?
+        guard let fnContext = functionContext else { throw CancellationError() }
         do {
             if let onMutate = resolved.options.onMutate {
-                let value = try await onMutate(variables)
+                let value = try await onMutate(variables, fnContext)
                 context = value
                 var s = state
                 s.context = value
@@ -320,17 +381,17 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
                 retry: resolved.retry,
                 retryDelay: resolved.retryDelay,
                 clock: clock,
-                waitIfPaused: { try await self.waitUntilRunnable() },
+                waitIfPaused: { isRetry in try await self.waitUntilRunnable(isRetry: isRetry) },
                 onFailure: { count, error in
                     var s = self.state
                     s.failureCount = count
                     s.failureReason = error
                     self.setState(s)
                 },
-                attempt: { try await fn(variables) }
+                attempt: { try await fn(variables, fnContext) }
             )
-            try await resolved.options.onSuccess?(data, variables, context)
-            try await resolved.options.onSettled?(data, nil, variables, context)
+            try await resolved.options.onSuccess?(data, variables, context, fnContext)
+            try await resolved.options.onSettled?(data, nil, variables, context, fnContext)
             var s = state
             s.status = .success
             s.data = data
@@ -343,8 +404,10 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
             return data
         } catch {
             // D21: a throwing hook here keeps the mutation's error; the hook's error goes to the error handler.
-            do { try await resolved.options.onError?(error, variables, context) } catch { cache?.report(error) }
-            do { try await resolved.options.onSettled?(nil, error, variables, context) } catch { cache?.report(error) }
+            do { try await resolved.options.onError?(error, variables, context, fnContext) } catch { cache?.report(error) }
+            do { try await resolved.options.onSettled?(nil, error, variables, context, fnContext) } catch {
+                cache?.report(error)
+            }
             var s = state
             s.status = .error
             s.error = error
@@ -355,8 +418,8 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
         }
     }
 
-    private func waitUntilRunnable() async throws {
-        while !canRun {
+    private func waitUntilRunnable(isRetry: Bool) async throws {
+        while !(isRetry ? canContinue : canStart) {
             if !state.isPaused {
                 var s = state
                 s.isPaused = true
@@ -380,6 +443,10 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
 
     func wake(force: Bool) {
         if force { forceRun = true }
+        gate.resumeAll()
+    }
+
+    func wakeForFocus() {
         gate.resumeAll()
     }
 
@@ -418,11 +485,14 @@ public final class MutationCache {
     @ObservationIgnored private var nextID = 0
     @ObservationIgnored private let listeners = ListenerSet<Void>()
     @ObservationIgnored let clock: any QueryClock
+    @ObservationIgnored let focusManager: FocusManager
     @ObservationIgnored let onlineManager: OnlineManager
     @ObservationIgnored var errorHandler: (@MainActor (any Error) -> Void)?
+    @ObservationIgnored weak var client: QueryClient?
 
-    init(clock: any QueryClock, onlineManager: OnlineManager) {
+    init(clock: any QueryClock, focusManager: FocusManager, onlineManager: OnlineManager) {
         self.clock = clock
+        self.focusManager = focusManager
         self.onlineManager = onlineManager
     }
 
@@ -444,7 +514,8 @@ public final class MutationCache {
     ) -> CachedMutation<Data, Variables, Context> {
         nextID += 1
         let mutation = CachedMutation(
-            id: nextID, resolved: resolved, clock: clock, onlineManager: onlineManager, cache: self
+            id: nextID, resolved: resolved, clock: clock, focusManager: focusManager, onlineManager: onlineManager,
+            cache: self
         )
         entries.append(mutation)
         if let scope = resolved.options.scope { scopeQueues[scope, default: []].append(nextID) }
@@ -486,6 +557,11 @@ public final class MutationCache {
         return Task {
             for mutation in paused { await mutation.waitUntilSettled() }
         }
+    }
+
+    /// W2-08: retries paused while unfocused re-check their conditions.
+    func onFocus() {
+        for mutation in entries { mutation.wakeForFocus() }
     }
 
     func resumePaused() async {

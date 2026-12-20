@@ -16,7 +16,7 @@ final class TQQueryClientTests: XCTestCase {
     func test_TQ_queryClient_3_defaultOptionsAreReadable() {
         let env = TestEnv(queries: QueryDefaults(queryFn: { _ in "data" }, staleTime: 10, retry: 0))
         XCTAssertNotNil(env.client.defaultOptions.queries.queryFn)
-        XCTAssertEqual(env.client.defaultOptions.queries.staleTime, 10)
+        XCTAssertEqual(env.client.defaultOptions.queries.staleTime?.fixedValue, 10)
     }
 
     func test_TQ_queryClient_4_setQueryDefaultsDoesNotFetch() async {
@@ -221,7 +221,7 @@ final class TQQueryClientTests: XCTestCase {
 
     private func infiniteOptions(counter: Counter? = nil, enabled: Bool? = nil) -> InfiniteQueryOptions<Int, Int> {
         InfiniteQueryOptions(
-            queryKey: ["k"], initialPageParam: 10, getNextPageParam: { _, _, _, _ in nil }, enabled: enabled,
+            queryKey: ["k"], initialPageParam: 10, getNextPageParam: { _, _, _, _ in nil }, enabled: enabled.map { .value($0) },
             queryFn: { context in
                 counter?.increment()
                 return context.pageParam
@@ -496,15 +496,21 @@ final class TQQueryClientTests: XCTestCase {
         let env = TestEnv()
         let counter = Counter()
         let options = QueryOptions<String>(queryKey: ["k"], queryFn: { _ in
-            if counter.increment() <= 2 { throw TestError("error") }
+            if counter.increment() == 1 { throw TestError("error") }
             return "data"
         })
-        _ = try? await env.client.fetchQuery(options)
-        let observer = QueryObserver(client: env.client, options: options)
+        do {
+            _ = try await env.client.fetchQuery(options)
+            XCTFail("expected an error")
+        } catch {
+            XCTAssertEqual(error as? TestError, TestError("error"))
+        }
+        var noRetryOnMount = options
+        noRetryOnMount.retryOnMount = false
+        let observer = QueryObserver(client: env.client, options: noRetryOnMount)
         let subscription = observer.subscribe()
-        await waitUntil { counter.value == 2 && observer.result.isError && !observer.result.isFetching }
         await env.client.resetQueries(QueryFilters(predicate: { $0.status == .error }))
-        XCTAssertEqual(counter.value, 3)
+        XCTAssertEqual(counter.value, 2)
         XCTAssertEqual(env.client.getQueryData(["k"], as: String.self), "data")
         subscription.cancel()
     }
@@ -517,12 +523,15 @@ final class TQQueryClientTests: XCTestCase {
         var disabled = countingOptions(["k2"], counter: second) { _ -> String in "data2" }
         disabled.enabled = false
         let observer2 = QueryObserver(client: env.client, options: disabled)
-        let subscriptions = [observer1.subscribe(), observer2.subscribe()]
+        let observer3 = QueryObserver(client: env.client, options: QueryOptions<String>(queryKey: ["k3"], queryFn: .skip))
+        let skipRan = Box(false)
+        let subscriptions = [observer1.subscribe(), observer2.subscribe(), observer3.subscribe { _ in skipRan.value = true }]
         await waitUntil { observer1.result.isSuccess }
         await env.client.resetQueries()
         subscriptions.forEach { $0.cancel() }
         XCTAssertEqual(first.value, 2)
         XCTAssertEqual(second.value, 0)
+        XCTAssertFalse(skipRan.value)
     }
 
     // MARK: focusManager and onlineManager
@@ -532,7 +541,7 @@ final class TQQueryClientTests: XCTestCase {
     ) -> MutationObserver<Int, Int, Void> {
         let clock = env.clock
         return MutationObserver(client: env.client, options: MutationOptions<Int, Int, Void>(
-            mutationFn: { value in
+            mutationFn: { value, _ in
                 orders.update { $0.append("\(name)start") }
                 try await clock.sleep(milliseconds: milliseconds)
                 orders.update { $0.append("\(name)end") }
@@ -587,7 +596,7 @@ final class TQQueryClientTests: XCTestCase {
     func test_TQ_queryClient_154_resumeWhileOfflineStaysPausedThenRunsOnReconnect() async {
         let env = TestEnv()
         env.online.setOnline(false)
-        let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Void, Void>(mutationFn: { _ in 1 }))
+        let observer = MutationObserver(client: env.client, options: MutationOptions<Int, Void, Void>(mutationFn: { _, _ in 1 }))
         observer.mutate(())
         XCTAssertTrue(observer.isPaused)
         await env.client.resumePausedMutations()

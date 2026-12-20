@@ -282,4 +282,32 @@ class TqMutationTest {
         assertEquals(1, calls)
         assertTrue(observer.state.value.isSuccess)
     }
+
+    // ---- Wave 2 ----
+
+    @Test
+    fun TQ_mutation_11_retryWaitsWhileUnfocused() = runTest {
+        val focus = FocusManager()
+        val client = testClient(focus = focus)
+        focus.setFocused(false)
+        var count = 0
+        val observer = client.mutation(
+            MutationOptions<String, String, Unit>(
+                mutationKey = queryKeyOf("m"),
+                networkMode = NetworkMode.Always,
+                retry = RetryPolicy.times(1),
+                retryDelay = RetryDelay.fixed(10.milliseconds),
+            ) { count++; throw Boom("error") },
+        )
+        observer.mutate("vars")
+        advance(10)
+        assertEquals(1, count)
+        assertTrue(observer.state.value.isPaused)
+        client.resumePausedMutations()
+        advance(0)
+        assertEquals(1, count)
+        focus.setFocused(true)
+        advance(0)
+        assertEquals(2, count)
+    }
 }

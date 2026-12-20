@@ -93,7 +93,7 @@ class SettledDetailsTest {
         runCurrent()
         assertEquals(QueryStatus.Error, client.getQueryState<String>(key)!!.status)
 
-        val observer = QueryObserver(client, QueryOptions(key, staleTime = Duration.INFINITE, initialData = "init") { "fetched" })
+        val observer = QueryObserver(client, QueryOptions(key, staleTime = StaleTime.Infinite, initialData = "init") { "fetched" })
         observer.subscribe()
         assertEquals("init", observer.result.value.data)
         assertEquals(QueryStatus.Success, observer.result.value.status)

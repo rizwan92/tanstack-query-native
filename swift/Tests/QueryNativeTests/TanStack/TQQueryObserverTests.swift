@@ -362,7 +362,7 @@ final class TQQueryObserverTests: XCTestCase {
     func test_TQ_queryObserver_79_placeholderKeptWhenSelectMapsToNil() async {
         let env = TestEnv()
         func options(_ id: String) -> QueryOptions<[String]> {
-            QueryOptions(queryKey: ["k", .string(id)], queryFn: { _ in [id] }, enabled: id != "",
+            QueryOptions(queryKey: ["k", .string(id)], queryFn: { _ in [id] }, enabled: .value(id != ""),
                          placeholderData: .keepPreviousData)
         }
         func select(_ id: String) -> @Sendable ([String]) -> String? {
@@ -383,11 +383,11 @@ final class TQQueryObserverTests: XCTestCase {
         }
 
         var noPlaceholder = options("")
-        noPlaceholder.placeholderData = .function { _ in nil }
+        noPlaceholder.placeholderData = .function { _, _ in nil }
         observer.setOptions(noPlaceholder, select: select(""))
         XCTAssertEqual(observer.result.status, .pending)
         XCTAssertFalse(observer.result.isPlaceholderData)
-        XCTAssertNil(observer.result.data)
+        XCTAssertTrue(observer.result.data == nil)
         subscription.cancel()
     }
 }

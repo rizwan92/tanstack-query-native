@@ -163,3 +163,146 @@ utils #61 → test_TQ_utils_61_appendWithMaxZeroKeepsAll
 utils #65 → test_TQ_utils_65_prependKeepsFirstMaxWhenAlreadyOverMax
 utils #66 → test_TQ_utils_66_prependWithMaxZeroKeepsAll
 utils #71 → test_TQ_utils_71_nestedMapKeyOrderDoesNotMatter
+
+## Wave 2
+
+FEATURE rows that need SPEC §12 features, and Wave 1 tests completed with them. Tests live in ; the W2 item tests are in .
+
+focusManager #8 → SKIPPED: needs Wave 3+ (manager setEventListener / first-last listener hooks)
+hydration #20 → SKIPPED: needs Wave 5 (hydration)
+hydration #21 → SKIPPED: needs Wave 5 (hydration)
+infiniteQueryObserver #1 → SKIPPED: needs select on infinite observers (D16, not in SPEC §12)
+infiniteQueryObserver #2 → test_TQ_infiniteQueryObserver_2_metaPassedToQueryFn
+mutation #11 → test_TQ_mutation_11_retryWaitsWhileUnfocused
+mutation #29 → SKIPPED: needs Wave 3 (MutationCache global callbacks)
+mutationObserver #8 → test_TQ_mutationObserver_8_metaChangeLeavesSuccessfulMutation
+mutationObserver #9 → test_TQ_mutationObserver_9_metaUpdatedBetweenMutationsIsPerMutation
+mutationObserver #10 → test_TQ_mutationObserver_10_metaChangeLeavesRejectedMutation
+mutationObserver #11 → test_TQ_mutationObserver_11_metaChangeUpdatesPendingMutation
+notifyManager #5 → SKIPPED: needs Wave 3+ (notifyManager batching)
+notifyManager #6 → SKIPPED: needs Wave 3+ (notifyManager batching)
+onlineManager #9 → SKIPPED: needs Wave 3+ (manager setEventListener / first-last listener hooks)
+queriesObserver #15 → SKIPPED: needs Wave 4 (QueriesObserver)
+queriesObserver #16 → SKIPPED: needs Wave 4 (QueriesObserver)
+queriesObserver #17 → SKIPPED: needs Wave 4 (QueriesObserver)
+queriesObserver #18 → SKIPPED: needs Wave 4 (QueriesObserver)
+queriesObserver #19 → SKIPPED: needs Wave 4 (QueriesObserver)
+queriesObserver #20 → SKIPPED: needs Wave 4 (QueriesObserver)
+queriesObserver #24 → SKIPPED: needs Wave 4 (QueriesObserver)
+queriesObserver #28 → SKIPPED: needs Wave 4 (QueriesObserver)
+query #4 → test_TQ_query_4_retryContinuesAfterFocusReturns
+query #26 → test_TQ_query_26_queryStoresMeta
+query #27 → test_TQ_query_27_metaReplacedByLaterOptions
+query #28 → test_TQ_query_28_metaFromQueryDefaults
+query #29 → test_TQ_query_29_metaInQueryFunctionContext
+query #40 → test_TQ_query_40_initialDataUpdatedAtFunctionIsCalled
+query #48 → test_TQ_query_48_throwingStructuralSharingGivesErrorStatus
+query #52 → test_TQ_query_52_initialDataFunctionCalledOnce
+query #55 → test_TQ_query_55_initialDataDoesNotCountAsDataUpdate (completed: isFetchedAfterMount)
+queryCache #5 → SKIPPED: needs Wave 3 (cache events)
+queryCache #13 → test_TQ_queryCache_13_queryHashComputedFromKey
+queryCache #14 → test_TQ_queryCache_14_providedHashIsUsed
+queryClient #11 → SKIPPED: needs Wave 5 (persister)
+queryClient #13 → SKIPPED: needs Wave 5 (persister)
+queryClient #16 → test_TQ_queryClient_16_setQueryDataUsesDefaultKeyHashFn
+queryClient #24 → test_TQ_queryClient_24_structuralSharingFalseStoresNewInstance
+queryClient #25 → test_TQ_queryClient_25_customStructuralSharingFunction
+queryClient #28 → SKIPPED: needs Wave 3+ (getQueriesData/setQueriesData filters)
+queryClient #38 → SKIPPED: needs Wave 3+ (ensureQueryData revalidateIfStale)
+queryClient #40 → test_TQ_queryClient_40_ensureQueryDataReturnsCachedData
+queryClient #41 → test_TQ_queryClient_41_ensureQueryDataReturnsFalsyCachedData
+queryClient #42 → test_TQ_queryClient_42_staticFetchesWhenMissing
+queryClient #43 → test_TQ_queryClient_43_staticWithInitialDataDoesNotFetch
+queryClient #44 → test_TQ_queryClient_44_secondCallWithZeroStaleTimeRevalidatesStaticData
+queryClient #47 → SKIPPED: needs Wave 3+ (ensureInfiniteQueryData revalidateIfStale)
+queryClient #48 → test_TQ_queryClient_48_staticInfiniteReturnsCachedData
+queryClient #49 → test_TQ_queryClient_49_staticInfiniteFetchesWhenMissing
+queryClient #52 → SKIPPED: needs Wave 3+ (getQueriesData/setQueriesData filters)
+queryClient #56 → test_TQ_queryClient_56_fetchQueryStaticIgnoresInvalidation
+queryClient #61 → test_TQ_queryClient_61_fetchQueryAllowsNewMeta
+queryClient #66 → test_TQ_queryClient_66_fetchesWhenDisabledByCallback
+queryClient #67 → test_TQ_queryClient_67_fetchesWhenDisabledAndAppliesSelect
+queryClient #69 → test_TQ_queryClient_69_skipWithoutCacheThrowsAndDoesNotSelect
+queryClient #70 → test_TQ_queryClient_70_skipReturnsCachedDataWithSelect
+queryClient #71 → test_TQ_queryClient_71_skipAndDisabledReturnCachedData
+queryClient #72 → test_TQ_queryClient_72_skipWithoutCacheThrows
+queryClient #73 → test_TQ_queryClient_73_fetchesWhenEnabledCallbackReturnsFalse
+queryClient #74 → test_TQ_queryClient_74_fetchesWhenEnabledCallbackTrueAndStale
+queryClient #75 → test_TQ_queryClient_75_queryStaticIgnoresInvalidation
+queryClient #80 → test_TQ_queryClient_80_staleTimeFunctionEvaluatedOnce
+queryClient #81 → test_TQ_queryClient_81_queryAllowsNewMeta
+queryClient #84 → test_TQ_queryClient_84_selectAppliedToFreshCachedData
+queryClient #85 → test_TQ_queryClient_85_selectAppliedToFetchedData
+queryClient #91 → test_TQ_queryClient_91_infiniteFetchesWhenDisabledAndAppliesSelect
+queryClient #92 → test_TQ_queryClient_92_infiniteSkipReturnsCachedDataWithSelect
+queryClient #93 → test_TQ_queryClient_93_infiniteSkipWithoutCacheThrowsAndDoesNotSelect
+queryClient #94 → test_TQ_queryClient_94_infiniteSkipWithoutCacheThrows
+queryClient #95 → test_TQ_queryClient_95_infiniteStaleTimeFunctionRefetchesWhenStale
+queryClient #96 → test_TQ_queryClient_96_infiniteStaticIgnoresInvalidation
+queryClient #97 → test_TQ_queryClient_97_selectOnInfiniteQueryData
+queryClient #126 → test_TQ_queryClient_126_refetchQueriesThrowsWithThrowOnError
+queryClient #128 → test_TQ_queryClient_128_pausedRefetchWithThrowOnErrorThenClearIsSilent
+queryClient #130 → test_TQ_queryClient_130_refetchQueriesSkipsStaticQueries
+queryClient #137 → test_TQ_queryClient_137_invalidateAllSkipsInactiveSkipQueries
+queryClient #140 → test_TQ_queryClient_140_invalidateRefetchesStaticQueryWithoutData
+queryClient #141 → test_TQ_queryClient_141_invalidateSkipsStaticQueries
+queryClient #142 → test_TQ_queryClient_142_resetRefetchesActiveStaticQueries
+queryClient #143 → test_TQ_queryClient_143_resetToInitialDataDoesNotRefetchStatic
+queryClient #147 → test_TQ_queryClient_147_resetQueriesWithStateDependentPredicate (completed: retryOnMount false)
+queryClient #148 → test_TQ_queryClient_148_resetQueriesRefetchesActiveEnabledQueries (completed: skipToken observer)
+queryObserver #1 → test_TQ_queryObserver_1_selectRunsAgainWhenThrowingInputComesBack
+queryObserver #9 → test_TQ_queryObserver_9_enabledCallbackFlippedThenUnsubscribedIsNotRefetched
+queryObserver #10 → test_TQ_queryObserver_10_enabledCallbackFlippedWhileSubscribedIsRefetched
+queryObserver #11 → test_TQ_queryObserver_11_enabledCallbackIsReadOnEveryInvalidation
+queryObserver #19 → test_TQ_queryObserver_19_selectNotRerunWhenDataAndSelectUnchanged
+queryObserver #20 → test_TQ_queryObserver_20_selectNotRerunWhenRefetchedDataIsEqual
+queryObserver #21 → test_TQ_queryObserver_21_cachedSelectErrorKeepsResultStable
+queryObserver #22 → test_TQ_queryObserver_22_throwingSelectStaysErrorAcrossRefetch
+queryObserver #23 → test_TQ_queryObserver_23_throwingSelectOnPlaceholderIsNotPlaceholder
+queryObserver #24 → test_TQ_queryObserver_24_selectErrorKeepsLastSelectedData
+queryObserver #25 → test_TQ_queryObserver_25_selectErrorDoesNotLeakIntoAnotherQuery
+queryObserver #26 → test_TQ_queryObserver_26_selectErrorDoesNotLeakThroughPlaceholder
+queryObserver #27 → test_TQ_queryObserver_27_resetClearsSelectError
+queryObserver #30 → test_TQ_queryObserver_30_enabledCallbackFalseDoesNotFetch
+queryObserver #37 → test_TQ_queryObserver_37_refetchIntervalFunction
+queryObserver #38 → test_TQ_queryObserver_38_refetchIntervalFunctionGetsTheQuery
+queryObserver #39 → SKIPPED: needs Wave 3 (notifyOnChangeProps)
+queryObserver #40 → SKIPPED: needs Wave 3 (notifyOnChangeProps)
+queryObserver #45 → test_TQ_queryObserver_45_refetchThrowsWithThrowOnError
+queryObserver #49 → test_TQ_queryObserver_49_placeholderFunctionGetsPreviousQueryWithSelect
+queryObserver #51 → test_TQ_queryObserver_51_memoisedSelectAcrossQueriesWithPreviousPlaceholder
+queryObserver #56 → test_TQ_queryObserver_56_staleTimeFunction
+queryObserver #57 → test_TQ_queryObserver_57_staticStaleTimeIsNeverStale
+queryObserver #61 → test_TQ_queryObserver_61_focusFunctionReturningTrue
+queryObserver #62 → test_TQ_queryObserver_62_focusFunctionReturningFalse
+queryObserver #63 → test_TQ_queryObserver_63_focusFunctionReturningAlwaysEvenWhenFresh
+queryObserver #67 → SKIPPED: needs Wave 3 (notifyOnChangeProps)
+queryObserver #68 → SKIPPED: needs Wave 3 (notifyOnChangeProps)
+queryObserver #69 → test_TQ_queryObserver_69_retryOnMountFalseDoesNotRefetchErroredQuery
+queryObserver #70 → test_TQ_queryObserver_70_staticBlocksRefetchOnMountAlways
+queryObserver #71 → test_TQ_queryObserver_71_staticBlocksFocusRefetchAfterBackgroundError
+queryObserver #74 → test_TQ_queryObserver_74_isEnabledFollowsEnabledFunction
+queryObserver #75 → test_TQ_queryObserver_75_isEnabledIsTrueByDefault
+retryer #1 → test_TQ_retryer_1_cancelledRetryDoesNotPauseOffline
+retryer #1 → test_TQ_retryer_1_cancelledRetryDoesNotPauseUnfocused
+retryer #12 → test_TQ_retryer_12_offlineFirstRunsOnceThenPausesRetry
+retryer #13 → test_TQ_retryer_13_canFetchFollowsNetworkAndMode
+streamedQuery #19 → SKIPPED: needs Wave 4+ (streamedQuery)
+streamedQuery #21 → SKIPPED: needs Wave 4+ (streamedQuery)
+utils #1 → test_TQ_utils_1_customHashFunctionFromOptions
+utils #35 → test_TQ_utils_35_equalArrayKeepsPrevious
+utils #36 → test_TQ_utils_36_subsetArrayIsNew
+utils #37 → test_TQ_utils_37_supersetArrayIsNew
+utils #38 → test_TQ_utils_38_equalEmptyArrayKeepsPrevious
+utils #39 → test_TQ_utils_39_equalEmptyObjectKeepsPrevious
+utils #40 → test_TQ_utils_40_equalObjectKeepsPrevious
+utils #41 → SKIPPED: needs partial structural sharing (replaceEqualDeep inside changed values; SPEC §13 not planned)
+utils #42 → SKIPPED: needs partial structural sharing (replaceEqualDeep inside changed values; SPEC §13 not planned)
+utils #43 → SKIPPED: needs partial structural sharing (replaceEqualDeep inside changed values; SPEC §13 not planned)
+utils #44 → SKIPPED: needs partial structural sharing (replaceEqualDeep inside changed values; SPEC §13 not planned)
+utils #49 → SKIPPED: needs partial structural sharing (replaceEqualDeep inside changed values; SPEC §13 not planned)
+utils #50 → SKIPPED: needs partial structural sharing (replaceEqualDeep inside changed values; SPEC §13 not planned)
+utils #74 → test_TQ_utils_74_negativeTimeoutIsInvalid
+utils #79 → SKIPPED: needs Wave 3+ (initialPromise)
+utils #80 → SKIPPED: needs Wave 3+ (initialPromise)
+utils #81 → test_TQ_utils_81_skipQueryFunctionGivesMissingQueryFnError

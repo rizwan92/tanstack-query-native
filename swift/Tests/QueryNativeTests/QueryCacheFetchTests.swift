@@ -222,9 +222,9 @@ final class QueryCacheFetchTests: XCTestCase {
     func test_B09_refetchOnMountRule() async {
         let env = TestEnv()
         let counter = Counter()
-        func options(_ mount: RefetchTrigger, staleTime: QueryDuration) -> QueryOptions<Int> {
+        func options(_ mount: RefetchTrigger, staleTime: StaleTime) -> QueryOptions<Int> {
             var o = countingOptions(["n"], counter: counter, staleTime: staleTime) { $0 }
-            o.refetchOnMount = mount
+            o.refetchOnMount = .value(mount)
             return o
         }
         _ = try? await env.client.fetchQuery(options(.ifStale, staleTime: .zero))

@@ -120,7 +120,7 @@ class TqInfiniteQueryBehaviorTest {
                 getNextPageParam = { last, _, _, _ -> last.nextToken },
                 retry = RetryPolicy.times(5),
                 retryDelay = RetryDelay.fixed(10.milliseconds),
-                staleTime = 0.milliseconds,
+                staleTime = StaleTime(0.milliseconds),
             ) { ctx ->
                 val token = ctx.pageParam
                 requested += token

@@ -26,7 +26,7 @@ The others are skipped as kept differences (D30) or as impossible in one languag
 - The DIFFERS decisions D18–D31.
 - All 131 PORT rows.
 
-**Wave 2: query and mutation options**
+**Wave 2: query and mutation options. Done:** Kotlin 339 tests, Swift 341; ported rows listed in the `ported-*.md` files.
 - `staleTime: static`, and `staleTime` as a function (18).
 - `skipToken` (9).
 - Using functions for these options: `enabled`, `refetchOnMount`/`refetchOnFocus`/`refetchOnReconnect`, `refetchInterval`, `initialData`, `initialDataUpdatedAt` (15).

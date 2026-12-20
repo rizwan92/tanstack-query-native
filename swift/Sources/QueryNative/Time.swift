@@ -34,6 +34,15 @@ public struct QueryDuration: Hashable, Sendable, Comparable, ExpressibleByIntege
         }
     }
 
+    /// W2-15: false for a negative duration (`.infinite` and zero are valid).
+    public var isValid: Bool { (milliseconds ?? 0) >= 0 }
+
+    /// Returns `self`; a negative duration is a programmer error (`preconditionFailure`, W2-15).
+    func validated(_ name: String) -> QueryDuration {
+        guard isValid else { preconditionFailure("\(name) must not be negative, got \(self)") }
+        return self
+    }
+
     /// `"<n>ms"` or `"infinite"`.
     public var description: String { milliseconds.map { "\($0)ms" } ?? "infinite" }
 }

@@ -7,7 +7,6 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
@@ -19,6 +18,9 @@ public class Query<T : Any> internal constructor(
     public val queryKey: QueryKey,
     options: ResolvedQueryOptions<T>,
 ) {
+    /** The cache id of this entry, from `queryKeyHashFn` (default [hashQueryKey]) (W2-14). */
+    public val queryHash: String = options.queryHash
+
     private class FetchRun<T>(val deferred: CompletableDeferred<T>, val cancelOnUnsubscribe: Boolean) {
         lateinit var job: Job
         val scratch = FetchScratch()
@@ -40,6 +42,9 @@ public class Query<T : Any> internal constructor(
         private set
 
     private val mutableState = MutableStateFlow(initialStateOf(options))
+
+    /** The `meta` of the latest options given to this query (W2-06). */
+    public val meta: QueryMeta? get() = synchronized(lock) { options.meta }
 
     /** The cached state; every write is visible here (SPEC B03). */
     public val state: StateFlow<QueryState<T>> = mutableState.asStateFlow()
@@ -71,7 +76,17 @@ public class Query<T : Any> internal constructor(
         val snapshot = synchronized(lock) { observers.toList() }
         val now = client.clock.now()
         if (snapshot.isEmpty()) return state.value.let { it.data == null || it.isInvalidated }
-        return snapshot.any { it.isEnabled && isStaleByTime(state.value, it.staleTime, now) }
+        return snapshot.any { it.isEnabled && isStaleByTime(state.value, it.staleTimeFor(this), now) }
+    }
+
+    /**
+     * W2-01: an observer has [StaleTime.Static] and the query has data without an error. `refetchQueries` (and so
+     * invalidation and reset) skips such a query.
+     */
+    internal fun isStaticWithData(): Boolean {
+        val s = state.value
+        if (s.data == null || s.status == QueryStatus.Error) return false
+        return observersSnapshot().any { it.staleTimeFor(this) is StaleTime.Static }
     }
 
     /** The largest `gcTime` this query has been given (D07). */
@@ -84,10 +99,10 @@ public class Query<T : Any> internal constructor(
     internal fun observersSnapshot(): List<QueryObserver<T, *>> = synchronized(lock) { observers.toList() }
 
     private fun initialStateOf(options: ResolvedQueryOptions<T>): QueryState<T> {
-        val initial = options.initialData ?: return QueryState()
+        val initial = options.initialDataValue() ?: return QueryState()
         return QueryState(
             data = initial,
-            dataUpdatedAt = options.initialDataUpdatedAt ?: client.clock.now(),
+            dataUpdatedAt = options.initialDataUpdatedAtValue() ?: client.clock.now(),
             status = QueryStatus.Success,
         )
     }
@@ -98,11 +113,11 @@ public class Query<T : Any> internal constructor(
         // initialData fills any query that has no data, even while a fetch runs (D11). It is not a data update:
         // dataUpdateCount stays as it is, and a running fetch keeps its fetchStatus.
         val s = mutableState.value
-        val initial = newOptions.initialData
-        if (s.data == null && initial != null) {
+        val initial = if (s.data == null) newOptions.initialDataValue() else null
+        if (initial != null) {
             mutableState.value = s.copy(
                 data = initial,
-                dataUpdatedAt = newOptions.initialDataUpdatedAt ?: client.clock.now(),
+                dataUpdatedAt = newOptions.initialDataUpdatedAtValue() ?: client.clock.now(),
                 error = null,
                 isInvalidated = false,
                 status = QueryStatus.Success,
@@ -201,7 +216,7 @@ public class Query<T : Any> internal constructor(
             val opts = options
             val prev = mutableState.value
             mutableState.value = prev.copy(
-                fetchStatus = if (client.canFetch(opts.networkMode)) FetchStatus.Fetching else FetchStatus.Paused,
+                fetchStatus = if (client.canStart(opts.networkMode)) FetchStatus.Fetching else FetchStatus.Paused,
                 failureCount = 0,
                 failureReason = null,
                 fetchDirection = direction,
@@ -233,19 +248,22 @@ public class Query<T : Any> internal constructor(
                 clock = client.clock,
                 retry = opts.retry,
                 retryDelay = opts.retryDelay,
-                canRun = { client.canFetch(opts.networkMode) },
-                awaitContinue = { client.onlineManager.flow.first { it } },
+                canStart = { client.canStart(opts.networkMode) },
+                canContinue = { client.canContinue(opts.networkMode) },
+                awaitContinue = { client.awaitContinue(opts.networkMode) },
                 onPause = { updateFetch(gen) { it.copy(fetchStatus = FetchStatus.Paused) } },
                 onContinue = { updateFetch(gen) { it.copy(fetchStatus = FetchStatus.Fetching) } },
                 onFail = { count, error -> updateFetch(gen) { it.copy(failureCount = count, failureReason = error) } },
                 mayRetry = { !run.retryStopped },
             ) {
-                opts.queryFn(QueryFunctionContext(queryKey, direction, mutableState.value.data, run.scratch))
+                opts.queryFn(QueryFunctionContext(client, queryKey, opts.meta, direction, mutableState.value.data, run.scratch))
             }
+            // W2-13: equal data keeps the old instance. A throwing custom sharing function fails the fetch.
+            val shared = opts.share(mutableState.value.data, data)
             val now = client.clock.now()
             val won = finish(gen) {
                 it.copy(
-                    data = data,
+                    data = shared,
                     dataUpdatedAt = now,
                     dataUpdateCount = it.dataUpdateCount + 1,
                     error = null,
@@ -256,7 +274,7 @@ public class Query<T : Any> internal constructor(
                     failureReason = null,
                 )
             }
-            if (won) deferred.complete(data)
+            if (won) deferred.complete(shared)
         } catch (e: CancellationException) {
             // Cancelled by cancel()/restart (already handled) or by the client scope ending.
             if (finish(gen) { revertedState(it) }) deferred.completeExceptionally(e)
@@ -327,7 +345,7 @@ public class Query<T : Any> internal constructor(
     internal fun setData(data: T, updatedAt: Long) = write {
         val s = mutableState.value
         mutableState.value = s.copy(
-            data = data,
+            data = options.share(s.data, data),
             dataUpdatedAt = updatedAt,
             dataUpdateCount = s.dataUpdateCount + 1,
             error = null,

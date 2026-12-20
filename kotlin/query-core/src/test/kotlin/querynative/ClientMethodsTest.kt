@@ -22,9 +22,9 @@ class ClientMethodsTest {
 
     @Test
     fun B23_queryDefaultsByKeyPrefixIncludingQueryFn() = runTest {
-        val client = testClient(DefaultOptions(queries = QueryDefaults(staleTime = 1.seconds, gcTime = 1.minutes)))
-        client.setQueryDefaults(queryKeyOf("todos"), QueryDefaults(queryFn = { ctx -> "todo ${ctx.queryKey.parts[1]}" }, staleTime = 2.seconds))
-        client.setQueryDefaults(queryKeyOf("todos", 1), QueryDefaults(staleTime = 3.seconds))
+        val client = testClient(DefaultOptions(queries = QueryDefaults(staleTime = StaleTime(1.seconds), gcTime = 1.minutes)))
+        client.setQueryDefaults(queryKeyOf("todos"), QueryDefaults(queryFn = { ctx -> "todo ${ctx.queryKey.parts[1]}" }, staleTime = StaleTime(2.seconds)))
+        client.setQueryDefaults(queryKeyOf("todos", 1), QueryDefaults(staleTime = StaleTime(3.seconds)))
 
         val observer = QueryObserver(client, QueryOptions<String>(queryKeyOf("todos", 7)))
         observer.subscribe()
@@ -32,11 +32,11 @@ class ClientMethodsTest {
         assertEquals("todo 7", observer.result.value.data)
 
         // client defaults < matching query defaults (registration order) < call options
-        assertEquals(2.seconds, client.resolve(QueryOptions<String>(queryKeyOf("todos", 7))).staleTime)
-        assertEquals(3.seconds, client.resolve(QueryOptions<String>(queryKeyOf("todos", 1))).staleTime)
-        assertEquals(4.seconds, client.resolve(QueryOptions<String>(queryKeyOf("todos", 1), staleTime = 4.seconds)).staleTime)
+        assertEquals(StaleTime(2.seconds), client.resolve(QueryOptions<String>(queryKeyOf("todos", 7))).staleTime)
+        assertEquals(StaleTime(3.seconds), client.resolve(QueryOptions<String>(queryKeyOf("todos", 1))).staleTime)
+        assertEquals(StaleTime(4.seconds), client.resolve(QueryOptions<String>(queryKeyOf("todos", 1), staleTime = StaleTime(4.seconds))).staleTime)
         assertEquals(1.minutes, client.resolve(QueryOptions<String>(queryKeyOf("todos", 1))).gcTime)
-        assertEquals(1.seconds, client.resolve(QueryOptions<String>(queryKeyOf("other"))).staleTime)
+        assertEquals(StaleTime(1.seconds), client.resolve(QueryOptions<String>(queryKeyOf("other"))).staleTime)
     }
 
     @Test
@@ -90,8 +90,8 @@ class ClientMethodsTest {
         val client = testClient()
         val api = FakeApi(latency = 0)
         val key = queryKeyOf("k")
-        assertEquals("v1", client.fetchQuery(QueryOptions(key, staleTime = 1.minutes) { api.get() }))
-        assertEquals("v1", client.fetchQuery(QueryOptions(key, staleTime = 1.minutes) { api.get() })) // fresh
+        assertEquals("v1", client.fetchQuery(QueryOptions(key, staleTime = StaleTime(1.minutes)) { api.get() }))
+        assertEquals("v1", client.fetchQuery(QueryOptions(key, staleTime = StaleTime(1.minutes)) { api.get() })) // fresh
         assertEquals(1, api.calls)
         assertEquals("v2", client.fetchQuery(QueryOptions(key) { api.get() })) // stale
         assertFailsWith<Boom> {
@@ -113,9 +113,9 @@ class ClientMethodsTest {
         val client = testClient()
         val activeApi = FakeApi()
         val inactiveApi = FakeApi()
-        val active = QueryObserver(client, QueryOptions(queryKeyOf("todos", 1), staleTime = Duration.INFINITE) { activeApi.get() })
+        val active = QueryObserver(client, QueryOptions(queryKeyOf("todos", 1), staleTime = StaleTime.Infinite) { activeApi.get() })
         active.subscribe()
-        val inactiveOptions = QueryOptions(queryKeyOf("todos", 2), staleTime = Duration.INFINITE) { inactiveApi.get() }
+        val inactiveOptions = QueryOptions(queryKeyOf("todos", 2), staleTime = StaleTime.Infinite) { inactiveApi.get() }
         launch { client.fetchQuery(inactiveOptions) }
         advance(100)
 
@@ -150,7 +150,7 @@ class ClientMethodsTest {
         val client = testClient()
         val api = FakeApi()
         val inactiveApi = FakeApi()
-        val observer = QueryObserver(client, QueryOptions(queryKeyOf("a"), staleTime = Duration.INFINITE) { api.get() })
+        val observer = QueryObserver(client, QueryOptions(queryKeyOf("a"), staleTime = StaleTime.Infinite) { api.get() })
         observer.subscribe()
         launch { client.fetchQuery(QueryOptions(queryKeyOf("b")) { inactiveApi.get() }) }
         advance(100)
@@ -189,7 +189,7 @@ class ClientMethodsTest {
     fun B30_resetQueriesRestoresInitialStateAndRefetchesActive() = runTest {
         val client = testClient()
         val api = FakeApi()
-        val withInitial = QueryObserver(client, QueryOptions(queryKeyOf("i"), staleTime = Duration.INFINITE, initialData = "init") { api.get() })
+        val withInitial = QueryObserver(client, QueryOptions(queryKeyOf("i"), staleTime = StaleTime.Infinite, initialData = "init") { api.get() })
         withInitial.subscribe()
         val plain = QueryObserver(client, QueryOptions(queryKeyOf("p")) { api.get() })
         plain.subscribe()
@@ -210,7 +210,7 @@ class ClientMethodsTest {
     @Test
     fun B31_filtersCombineAllConditions() = runTest {
         val client = testClient()
-        val active = QueryObserver(client, QueryOptions(queryKeyOf("todos", 1), staleTime = Duration.INFINITE) { "a" })
+        val active = QueryObserver(client, QueryOptions(queryKeyOf("todos", 1), staleTime = StaleTime.Infinite) { "a" })
         active.subscribe()
         runCurrent()
         client.setQueryData<String>(queryKeyOf("todos", 2)) { "b" }

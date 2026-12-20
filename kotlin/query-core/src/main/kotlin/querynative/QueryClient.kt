@@ -10,6 +10,7 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
 import kotlinx.coroutines.flow.first
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.coroutines.cancellation.CancellationException
 
 /**
  * The server-state cache: holds every query and mutation, runs fetches and timers in [scope], and is safe to
@@ -42,7 +44,7 @@ public class QueryClient(
     public val errorHandler: (Throwable) -> Unit = {},
 ) {
     private val lock = Any()
-    private val queries = LinkedHashMap<QueryKey, Query<*>>()
+    private val queries = LinkedHashMap<String, Query<*>>()
     private val mutations = LinkedHashSet<Mutation<*, *, *>>()
     private val mutationScopes = HashMap<String, ArrayDeque<CompletableDeferred<Unit>>>()
     private val queryDefaults = CopyOnWriteArrayList<Pair<QueryKey, QueryDefaults>>()
@@ -58,7 +60,18 @@ public class QueryClient(
 
     internal fun notifyChange() = changes.update { it + 1 }
 
-    internal fun canFetch(mode: NetworkMode): Boolean = mode == NetworkMode.Always || onlineManager.isOnline
+    /** A first attempt may run now (W2-07: `offlineFirst` and `always` ignore the network). */
+    internal fun canStart(mode: NetworkMode): Boolean = mode != NetworkMode.Online || onlineManager.isOnline
+
+    /** A retry may run now: focused (W2-08) and, unless `always`, online. */
+    internal fun canContinue(mode: NetworkMode): Boolean =
+        focusManager.isFocused && (mode == NetworkMode.Always || onlineManager.isOnline)
+
+    /** Suspends until [canContinue] holds. */
+    internal suspend fun awaitContinue(mode: NetworkMode) {
+        combine(focusManager.flow, onlineManager.flow) { focused, online -> focused && (mode == NetworkMode.Always || online) }
+            .first { it }
+    }
 
     internal fun <T : Any> resolve(options: QueryOptions<T>, imperative: Boolean = false): ResolvedQueryOptions<T> {
         var merged = defaultOptions.queries
@@ -71,12 +84,12 @@ public class QueryClient(
     @Suppress("UNCHECKED_CAST")
     internal fun <T : Any> buildQuery(options: ResolvedQueryOptions<T>): Query<T> {
         val (query, created) = synchronized(lock) {
-            val existing = queries[options.queryKey]
+            val existing = queries[options.queryHash]
             if (existing != null) {
                 existing as Query<T> to false
             } else {
                 val q = Query(this, options.queryKey, options)
-                queries[options.queryKey] = q
+                queries[options.queryHash] = q
                 q to true
             }
         }
@@ -89,8 +102,8 @@ public class QueryClient(
 
     internal fun removeQuery(query: Query<*>) {
         val removed = synchronized(lock) {
-            if (queries[query.queryKey] === query) {
-                queries.remove(query.queryKey)
+            if (queries[query.queryHash] === query) {
+                queries.remove(query.queryHash)
                 true
             } else {
                 false
@@ -102,7 +115,11 @@ public class QueryClient(
         }
     }
 
-    private fun queryFor(key: QueryKey): Query<*>? = synchronized(lock) { queries[key] }
+    /** The cached query for [key], hashed with the matching defaults' `queryKeyHashFn` (W2-14). */
+    private fun queryFor(key: QueryKey): Query<*>? {
+        val hash = resolve(QueryOptions<Any>(key)).queryHash
+        return synchronized(lock) { queries[hash] }
+    }
 
     /** Client defaults < matching mutation defaults (registration order) < [options] (B45). */
     @Suppress("UNCHECKED_CAST")
@@ -156,11 +173,6 @@ public class QueryClient(
             }
         }
         notifyChange()
-    }
-
-    internal suspend fun awaitMutationContinue() {
-        // D33: a paused mutation waits for the network; resumePausedMutations() offline does not start it.
-        onlineManager.flow.first { it }
     }
 
     // ---- observing ----
@@ -250,15 +262,21 @@ public class QueryClient(
         return all.filter(filters::matches)
     }
 
-    /** Returns cached data if fresh, else fetches (deduplicated) and returns it or throws (B26). No retry by default (D13). */
+    /**
+     * Returns cached data if fresh, else fetches (deduplicated) and returns it or throws (B26). No retry by default
+     * (D13). `enabled` is ignored; [StaleTime.Static] data is returned even when invalidated (W2-01).
+     */
     public suspend fun <T : Any> fetchQuery(options: QueryOptions<T>): T {
         val resolved = resolve(options, imperative = true)
         val query = buildQuery(resolved)
         val s = query.state.value
         val data = s.data
-        if (data != null && !isStaleByTime(s, resolved.staleTime, clock.now())) return data
+        if (data != null && !isStaleByTime(s, resolved.staleTimeFor(query), clock.now())) return data
         return query.fetch(resolved).await()
     }
+
+    /** [fetchQuery] with [select] applied to the returned data; the cache keeps the raw data (W2-04). */
+    public suspend fun <T : Any, R> fetchQuery(options: QueryOptions<T>, select: (T) -> R): R = select(fetchQuery(options))
 
     /** Like [fetchQuery] but never throws and returns nothing. */
     public suspend fun <T : Any> prefetchQuery(options: QueryOptions<T>) {
@@ -286,16 +304,23 @@ public class QueryClient(
         options: InfiniteQueryOptions<TPage, TParam>,
     ): InfiniteData<TPage, TParam> = fetchQuery(options.toQueryOptions())
 
+    /** [fetchInfiniteQuery] with [select] applied to the returned data; the cache keeps the raw pages (W2-04). */
+    public suspend fun <TPage : Any, TParam, R> fetchInfiniteQuery(
+        options: InfiniteQueryOptions<TPage, TParam>,
+        select: (InfiniteData<TPage, TParam>) -> R,
+    ): R = select(fetchInfiniteQuery(options))
+
     // ---- invalidation and refetching ----
 
     /**
      * Marks matching queries invalidated and refetches those selected by [refetchType] (B27); suspends until those
-     * refetches finish. Errors are not thrown.
+     * refetches finish. Errors are thrown only with [throwOnError] (W2-05).
      */
     public suspend fun invalidateQueries(
         filters: QueryFilters = QueryFilters(),
         refetchType: RefetchType = RefetchType.Active,
         cancelRefetch: Boolean = true,
+        throwOnError: Boolean = false,
     ) {
         val matching = findQueries(filters)
         matching.forEach { it.invalidate() }
@@ -305,7 +330,7 @@ public class QueryClient(
             RefetchType.Inactive -> QueryTypeFilter.Inactive
             RefetchType.All -> QueryTypeFilter.All
         }
-        refetch(matching.filter { QueryFilters(type = type).matches(it) }, cancelRefetch)
+        refetch(matching.filter { QueryFilters(type = type).matches(it) }, cancelRefetch, throwOnError)
     }
 
     /** Invalidates queries whose key starts with [queryKey] (or equals it when [exact]). */
@@ -314,24 +339,36 @@ public class QueryClient(
 
     /**
      * Refetches matching queries without invalidating them (B28). With no `type` it refetches active and inactive
-     * queries (D24); disabled queries and queries without a query function are skipped.
+     * queries (D24); disabled queries, queries without a query function ([skipToken] included) and static queries
+     * with data (W2-01) are skipped. With [throwOnError] the first refetch error is thrown (W2-05).
      */
     public suspend fun refetchQueries(
         filters: QueryFilters = QueryFilters(),
         cancelRefetch: Boolean = true,
+        throwOnError: Boolean = false,
     ) {
-        refetch(findQueries(filters), cancelRefetch)
+        refetch(findQueries(filters), cancelRefetch, throwOnError)
     }
 
-    private suspend fun refetch(targets: List<Query<*>>, cancelRefetch: Boolean) {
+    private suspend fun refetch(targets: List<Query<*>>, cancelRefetch: Boolean, throwOnError: Boolean = false) {
         val running: List<Deferred<*>> = targets
-            .filter { !it.isDisabled() && it.options.hasQueryFn }
+            .filter { !it.isDisabled() && it.options.hasQueryFn && !it.isStaticWithData() }
             .mapNotNull { query ->
                 val deferred = query.fetch(cancelRefetch = cancelRefetch)
                 // A paused (offline) fetch is not awaited, so invalidation never hangs offline.
                 if (query.state.value.fetchStatus == FetchStatus.Paused) null else deferred
             }
-        running.forEach { it.join() }
+        var firstError: Throwable? = null
+        running.forEach { deferred ->
+            try {
+                deferred.await()
+            } catch (_: CancellationException) {
+                currentCoroutineContext().ensureActive() // a cancelled refetch is not an error (B16)
+            } catch (e: Throwable) {
+                if (firstError == null) firstError = e
+            }
+        }
+        if (throwOnError) firstError?.let { throw it }
     }
 
     /** Cancels running fetches of matching queries (B16). */
@@ -348,11 +385,14 @@ public class QueryClient(
         findQueries(filters).forEach(::removeQuery)
     }
 
-    /** Puts matching queries back to their initial state and refetches the active ones (B30). */
-    public suspend fun resetQueries(filters: QueryFilters = QueryFilters()) {
+    /**
+     * Puts matching queries back to their initial state and refetches the active ones (B30). With [throwOnError] the
+     * first refetch error is thrown (W2-05).
+     */
+    public suspend fun resetQueries(filters: QueryFilters = QueryFilters(), throwOnError: Boolean = false) {
         val matching = findQueries(filters)
         matching.forEach { it.reset() }
-        refetch(matching.filter { it.isActive() }, cancelRefetch = true)
+        refetch(matching.filter { it.isActive() }, cancelRefetch = true, throwOnError = throwOnError)
     }
 
     /** Number of matching queries that are fetching (B32). */

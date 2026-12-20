@@ -125,10 +125,10 @@ func waitUntil(
 func countingOptions<T: Sendable>(
     _ key: QueryKey,
     counter: Counter,
-    staleTime: QueryDuration? = nil,
+    staleTime: StaleTime? = nil,
     _ value: @escaping @Sendable (Int) throws -> T
 ) -> QueryOptions<T> {
-    QueryOptions(queryKey: key, queryFn: { _ in try value(counter.increment()) }, staleTime: staleTime)
+    QueryOptions(queryKey: key, queryFn: { _ in try value(counter.increment()) }, staleTime: staleTime.map { .value($0) })
 }
 
 /// Records an observer's current result, then every emitted result (what a TanStack listener array
