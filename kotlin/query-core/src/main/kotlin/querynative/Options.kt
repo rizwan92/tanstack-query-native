@@ -390,7 +390,7 @@ public data class QueryOptions<T : Any>(
     val queryHash: String? = null,
     /** Fetches the data; may come from [QueryClient.setQueryDefaults] instead. [skipToken] disables the query. */
     val queryFn: (suspend (QueryFunctionContext) -> T)? = null,
-) {
+) : QueriesItem {
     init {
         requireNonNegative(gcTime, "gcTime")
         requireNonNegative(refetchInterval, "refetchInterval")
