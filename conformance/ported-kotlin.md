@@ -1,7 +1,13 @@
-# Kotlin ports of TanStack PORT and DIFFERS rows (Wave 1)
+# Kotlin ports of TanStack rows (Waves 1–6)
 
-One line per row: `<file> #<row> → <test>` (in `kotlin/query-core/src/test/kotlin/querynative/Tq<File>Test.kt`)
-or `<file> #<row> → SKIPPED: <reason>`. The D18–D31 behaviours have their own tests in `SettledDetails2Test.kt`.
+One line per row: `<file> #<row> → <test>` (in `kotlin/query-core/src/test/kotlin/querynative/Tq<File>Test.kt`
+unless a section says otherwise), `<file> #<row> → N/A: <reason>` or `<file> #<row> → SKIPPED: <reason>`.
+A row listed twice (first as skipped, later when a wave ported it) points to the same test both times; the
+summary at the end counts each row once.
+
+## Wave 1
+
+PORT and DIFFERS rows. The D18–D31 behaviours have their own tests in `SettledDetails2Test.kt`.
 
 cacheGc #4 → TQ_cacheGc_4_onlyTheReplacementIsCollectedAfterARemovedFetchSettles
 cacheGc #5 → TQ_cacheGc_5_unsubscribeAfterClearSchedulesNoTimerForTheRemovedQuery
@@ -169,8 +175,8 @@ utils #71 → TQ_utils_71_nestedMapKeyOrderDoesNotMatter
 
 FEATURE rows that needed SPEC §12 options (W2-01…W2-16). The W2 items have their own tests in `Wave2Test.kt`.
 
-hydration #20 → SKIPPED: needs Wave 5 hydration
-hydration #21 → SKIPPED: needs Wave 5 hydration
+hydration #20 → TQ_hydration_20_queryMetaSurvivesARoundTrip (ported in Wave 5, `TqHydrationTest.kt`)
+hydration #21 → TQ_hydration_21_mutationMetaSurvivesARoundTrip (ported in Wave 5, `TqHydrationTest.kt`)
 infiniteQueryObserver #1 → SKIPPED: needs select on infinite queries (D16, not in SPEC §12)
 infiniteQueryObserver #2 → TQ_infiniteQueryObserver_2_metaIsPassedToTheQueryFn (select part not ported: D16)
 mutation #11 → TQ_mutation_11_retryWaitsWhileUnfocused
@@ -178,11 +184,11 @@ mutationObserver #8 → TQ_mutationObserver_8_newMetaLeavesASucceededMutationAlo
 mutationObserver #9 → TQ_mutationObserver_9_eachMutationKeepsTheMetaItRanWith (ported in Wave 3)
 mutationObserver #10 → TQ_mutationObserver_10_newMetaLeavesAFailedMutationAlone (ported in Wave 3)
 mutationObserver #11 → TQ_mutationObserver_11_newMetaReachesAPendingMutation
-queriesObserver #16 → SKIPPED: needs Wave 4 QueriesObserver
-queriesObserver #17 → SKIPPED: needs Wave 4 QueriesObserver
-queriesObserver #18 → SKIPPED: needs Wave 4 QueriesObserver
-queriesObserver #19 → SKIPPED: needs Wave 4 QueriesObserver
-queriesObserver #20 → SKIPPED: needs Wave 4 QueriesObserver
+queriesObserver #16 → TQ_queriesObserver_16_throwOnErrorFailureNotifiesWithAnUnchangedCombinedResult (ported in Wave 4)
+queriesObserver #17 → TQ_queriesObserver_17_failureWithoutThrowOnErrorDoesNotNotify (ported in Wave 4)
+queriesObserver #18 → TQ_queriesObserver_18_throwOnErrorFnReturningTrueNotifies (ported in Wave 4)
+queriesObserver #19 → TQ_queriesObserver_19_throwOnErrorFnReturningFalseDoesNotNotify (ported in Wave 4)
+queriesObserver #20 → TQ_queriesObserver_20_noNotificationWhileAFailedThrowOnErrorQueryRefetches (ported in Wave 4)
 query #4 → TQ_query_4_retryContinuesAfterFocusComesBack
 query #26 → TQ_query_26_metaIsStoredOnTheQuery
 query #27 → TQ_query_27_metaIsReplacedByLaterOptions
@@ -193,8 +199,8 @@ query #48 → TQ_query_48_throwingStructuralSharingFailsTheFetch
 query #52 → TQ_query_52_initialDataFunctionIsCalledOnce
 queryCache #13 → TQ_queryCache_13_queryHashIsComputedFromTheKey
 queryCache #14 → TQ_queryCache_14_buildUsesAGivenQueryHash (ported in Wave 3)
-queryClient #11 → SKIPPED: needs Wave 5 persister
-queryClient #13 → SKIPPED: needs Wave 5 persister
+queryClient #11 → TQ_queryClient_11_persisterDefaultsNetworkModeToOfflineFirst (ported in Wave 5, `TqWave5RowsTest.kt`)
+queryClient #13 → TQ_queryClient_13_explicitNetworkModeWinsOverThePersisterDefault (ported in Wave 5, `TqWave5RowsTest.kt`)
 queryClient #16 → TQ_queryClient_16_setQueryDataUsesTheDefaultKeyHashFunction
 queryClient #24 → TQ_queryClient_24_structuralSharingFalseKeepsTheNewInstance
 queryClient #25 → TQ_queryClient_25_customStructuralSharingFunction
@@ -269,7 +275,7 @@ queryObserver #75 → TQ_queryObserver_75_isEnabledIsTrueByDefault
 retryer #1 → TQ_retryer_1_cancelledRetryDoesNotPauseOfflineOrUnfocused
 retryer #12 → TQ_retryer_12_offlineFirstStartsOfflineButPausesTheRetry
 retryer #13 → TQ_retryer_13_networkModeDecidesWhetherAFetchCanStartOffline
-retryer #14 → SKIPPED: needs initialPromise (not in SPEC §12)
+retryer #14 → N/A: W5-07, `initialPromise` is a JS promise of a pending query
 utils #1 → TQ_utils_1_customKeyHashFunctionIsUsed
 utils #35 → TQ_utils_35_equalListKeepsThePreviousInstance
 utils #36 → TQ_utils_36_longerListIsACopy
@@ -284,8 +290,8 @@ utils #44 → TQ_utils_44_longerListReusesUnchangedItems
 utils #49 → TQ_utils_49_nestedChangeReplacesEveryParentMap
 utils #50 → TQ_utils_50_nestedChangeReplacesEveryParentList
 utils #74 → TQ_utils_74_negativeDurationsAreRejected
-utils #79 → SKIPPED: needs initialPromise (not in SPEC §12)
-utils #80 → SKIPPED: needs initialPromise (not in SPEC §12)
+utils #79 → N/A: W5-07, `initialPromise` is a JS promise of a pending query
+utils #80 → N/A: W5-07, `initialPromise` is a JS promise of a pending query
 utils #81 → TQ_utils_81_skipTokenFailsWithMissingQueryFunction
 
 Wave 1 ports completed now that their Wave 2 features exist:
@@ -396,9 +402,168 @@ subscribable #5 → TQ_subscribable_5_hasListenersWhileSubscribed
 subscribable #6 → TQ_subscribable_6_noListenersAfterTheLastLeaves
 subscribable #7 → TQ_subscribable_7_stillHasListenersWhileOneRemains
 
-Still not ported after Wave 3 (each needs a later wave):
-- Wave 4 QueriesObserver / combine: queriesObserver #1-#15, #21-#30 (#16-#20 listed under Wave 2).
-- Wave 5 hydration and persister: hydration (28 rows), mutation #5, #34, query #15, #49, queryClient #155,
-  infiniteQueryBehavior #10, queryObserver #73 (isRestoring).
-- Wave 6 streamedQuery: streamedQuery (21 rows).
-- infiniteQueryObserver #1 stays skipped (D16, select on infinite queries).
+## Wave 4
+
+Many queries at once (SPEC §14). Rows are in `TqQueriesObserverTest.kt`; the W4 items have their own tests in
+`Wave4Test.kt`. queriesObserver #16-#20 are also listed under Wave 2.
+
+queriesObserver #1 → TQ_queriesObserver_1_optimisticReadForAnotherListKeepsTheCurrentSnapshot
+queriesObserver #2 → TQ_queriesObserver_2_resultHasEveryQuery
+queriesObserver #3 → TQ_queriesObserver_3_getQueriesReturnsTheCurrentQueries
+queriesObserver #4 → TQ_queriesObserver_4_updatesWhenAQueryUpdates
+queriesObserver #5 → TQ_queriesObserver_5_getObserversReturnsTheChildObservers
+queriesObserver #6 → TQ_queriesObserver_6_updatesWhenAQueryIsRemoved
+queriesObserver #7 → TQ_queriesObserver_7_updatesWhenAQueryChangedPosition
+queriesObserver #8 → TQ_queriesObserver_8_noUpdateWhenNothingChanged
+queriesObserver #9 → TQ_queriesObserver_9_subscribeTriggersEveryFetch
+queriesObserver #10 → TQ_queriesObserver_10_observerStaysWhileASubscriptionRemains
+queriesObserver #11 → TQ_queriesObserver_11_duplicateKeysInDifferentPositions
+queriesObserver #12 → TQ_queriesObserver_12_notifiesWhenResultsChangeWithoutStructuralChange
+queriesObserver #13 → TQ_queriesObserver_13_addedQueriesRecomputeTheCombinedResult
+queriesObserver #14 → SKIPPED: needs suspense, not in SPEC (§17)
+queriesObserver #15 → SKIPPED: needs suspense, not in SPEC (§17)
+queriesObserver #16 → TQ_queriesObserver_16_throwOnErrorFailureNotifiesWithAnUnchangedCombinedResult
+queriesObserver #17 → TQ_queriesObserver_17_failureWithoutThrowOnErrorDoesNotNotify
+queriesObserver #18 → TQ_queriesObserver_18_throwOnErrorFnReturningTrueNotifies
+queriesObserver #19 → TQ_queriesObserver_19_throwOnErrorFnReturningFalseDoesNotNotify
+queriesObserver #20 → TQ_queriesObserver_20_noNotificationWhileAFailedThrowOnErrorQueryRefetches
+queriesObserver #21 → TQ_queriesObserver_21_removedQueriesRecomputeTheCombinedResult
+queriesObserver #22 → TQ_queriesObserver_22_noStaleCombinedResultWhenAQueryUpdatesBeforeSetQueries
+queriesObserver #23 → TQ_queriesObserver_23_replacedQueriesOfTheSameLengthRecomputeTheCombinedResult
+queriesObserver #24 → TQ_queriesObserver_24_newCombineFunctionRecomputes
+queriesObserver #25 → TQ_queriesObserver_25_combinedWithoutArgumentUsesTheOptimisticResults
+queriesObserver #26 → SKIPPED: no tracked-result proxy (trackResult); Kotlin watches explicit notifyOnChangeProps (W3-14)
+queriesObserver #27 → TQ_queriesObserver_27_combinedResultIsCachedWhenNothingChanged
+queriesObserver #28 → TQ_queriesObserver_28_falsyCombinedResultsAreCached
+queriesObserver #29 → SKIPPED: no tracked-result proxy (trackResult/trackProp); Kotlin watches explicit notifyOnChangeProps (W3-14)
+queriesObserver #30 → TQ_queriesObserver_30_queryAddedWhileSubscribedIsSubscribed
+queriesObserver #31 → TQ_queriesObserver_31_movedOffQueryIsNotKeptByTheObserver (native analog of the WeakRef/gc check)
+
+Notes:
+- #11: each position has its own observer and both key1 positions share one query and one fetch. The second key1
+  position shows `fetching` as soon as it joins the running fetch; TanStack shows it `idle` until the fetch ends
+  (one extra frame here).
+- #13, #21-#25, #27, #28: `getOptimisticResult(queries, combine).combined(results)` stands in for TanStack's
+  `[raw, getCombined]` tuple; #28 checks 0, -0.0, NaN, false, "", null and BigInteger.ZERO (undefined = null).
+
+
+## Wave 5
+
+Persistence (SPEC §15). Hydration rows are in `TqHydrationTest.kt`; the other rows Wave 5 unblocked are in
+`TqWave5RowsTest.kt`. The W5-01…W5-06 items have their own tests in `Wave5Test.kt`. TanStack's
+`JSON.stringify`/`JSON.parse` round trip is `JsonDehydratedStateCodec` in these ports.
+
+### hydration.test.tsx (46 rows: 30 ported, 16 N/A)
+
+hydration #1 → TQ_hydration_1_dehydrateQueryCopiesTheStateWithATimestamp
+hydration #2 → TQ_hydration_2_dehydrateQuerySerializesTheData
+hydration #3 → N/A: W5-07, error redaction of streamed promises (JS promise streaming)
+hydration #4 → TQ_hydration_4_serializableValuesSurviveARoundTrip (Kotlin data is never null, so the `null` value case is left out)
+hydration #5 → TQ_hydration_5_shouldDehydrateQueryFalseLeavesQueriesOut
+hydration #6 → TQ_hydration_6_hydratedQueryUsesTheGcTimeOfTheNewClient
+hydration #7 → TQ_hydration_7_hydrateDefaultOptionsReachHydratedQueries
+hydration #8 → TQ_hydration_8_clientDehydrateAndHydrateDefaultsAreUsed
+hydration #9 → TQ_hydration_9_clientMutationDehydrateAndHydrateDefaultsAreUsed
+hydration #10 → TQ_hydration_10_complexKeysSurviveARoundTrip
+hydration #11 → TQ_hydration_11_onlySuccessfulQueriesAreDehydratedByDefault
+hydration #12 → TQ_hydration_12_shouldDehydrateQueryFiltersQueries
+hydration #13 → TQ_hydration_13_olderHydratedDataDoesNotOverwriteTheCache
+hydration #14 → TQ_hydration_14_newerHydratedDataOverwritesTheCache
+hydration #15 → TQ_hydration_15_pausedMutationIsDehydratedAndContinuesAfterHydration
+hydration #16 → TQ_hydration_16_shouldDehydrateMutationFalseLeavesMutationsOut
+hydration #17 → TQ_hydration_17_aMutationBetweenRetriesIsNotPausedSoNotDehydrated
+hydration #18 → TQ_hydration_18_emptyOrMissingPartsAreAccepted
+hydration #19 → TQ_hydration_19_aFetchingQueryIsHydratedIdle
+hydration #20 → TQ_hydration_20_queryMetaSurvivesARoundTrip (also listed under Wave 2)
+hydration #21 → TQ_hydration_21_mutationMetaSurvivesARoundTrip (also listed under Wave 2)
+hydration #22 → TQ_hydration_22_hydratingIntoARunningQueryKeepsItsFetchStatus
+hydration #23 → TQ_hydration_23_mutationScopeSurvivesARoundTrip
+hydration #24 → N/A: W5-07, promises of pending queries (JS promise streaming)
+hydration #25 → N/A: W5-07, promises of pending queries (JS promise streaming)
+hydration #26 → N/A: W5-07, promises of pending queries (JS promise streaming)
+hydration #27 → TQ_hydration_27_serializeAndDeserializeDataFromClientDefaults
+hydration #28 → TQ_hydration_28_newerHydratedDataOverwritesWithDeserializeData
+hydration #29 → N/A: W5-07, promises of pending queries (JS promise streaming)
+hydration #30 → N/A: W5-07, promises of pending queries (JS promise streaming)
+hydration #31 → N/A: W5-07, promises of pending queries (JS promise streaming)
+hydration #32 → N/A: W5-07, error redaction of streamed promises (JS promise streaming)
+hydration #33 → N/A: W5-07, error redaction of streamed promises (JS promise streaming)
+hydration #34 → N/A: W5-07, error redaction of streamed promises (JS promise streaming)
+hydration #35 → N/A: W5-07, promises of pending queries (JS promise streaming)
+hydration #36 → TQ_hydration_36_infiniteQueryTypeIsDehydratedAndDataKept
+hydration #37 → TQ_hydration_37_hydratedInfiniteQueryFetchesPagesAgain
+hydration #38 → TQ_hydration_38_hydratedQueryIsInfinite
+hydration #39 → TQ_hydration_39_refetchAfterHydrationKeepsThePagesStructure
+hydration #40 → TQ_hydration_40_plainOptionsLaterDoNotMakeItAPlainQuery
+hydration #41 → TQ_hydration_41_refetchAfterHydrationReloadsEveryPage
+hydration #42 → N/A: W5-07, promises of pending queries (JS promise streaming)
+hydration #43 → N/A: W5-07, promises of pending queries (JS promise streaming)
+hydration #44 → N/A: W5-07, promises of pending queries (JS promise streaming)
+hydration #45 → N/A: W5-07, promises of pending queries (JS promise streaming)
+hydration #46 → N/A: W5-07, promises of pending queries (JS promise streaming)
+
+### Other rows Wave 5 unblocked
+
+mutation #5 → TQ_mutation_5_restoredMutationResumesWithoutOnMutate
+mutation #34 → TQ_mutation_34_restoredPausedMutationContinues (TanStack `continue()` is `Mutation.resume()`)
+query #15 → TQ_query_15_resetOfAHydratedQueryClearsItsData
+query #49 → TQ_query_49_persisterReplacesTheQueryFunctionResult
+queryClient #11 → TQ_queryClient_11_persisterDefaultsNetworkModeToOfflineFirst (also listed under Wave 2)
+queryClient #13 → TQ_queryClient_13_explicitNetworkModeWinsOverThePersisterDefault (also listed under Wave 2)
+queryClient #155 → TQ_queryClient_155_restoredMutationResumesWhenComingOnline (DIFFERS: Kotlin mutation defaults have no `mutationFn`, so the function comes from `setMutationDefaults` by key)
+infiniteQueryBehavior #10 → TQ_infiniteQueryBehavior_10_persisterRunsOncePerInfiniteFetch
+queryObserver #73 → TQ_queryObserver_73_optimisticResultIsIdleWhileRestoring (TanStack `_optimisticResults: 'isRestoring'` is `QueryClient.isRestoring`)
+
+### initialPromise rows (W5-07)
+
+retryer #14 → N/A: W5-07, `initialPromise` is a JS promise of a pending query
+utils #79 → N/A: W5-07, `initialPromise` is a JS promise of a pending query
+utils #80 → N/A: W5-07, `initialPromise` is a JS promise of a pending query
+
+## Wave 6
+
+Streamed queries (SPEC §16). Rows are in `TqStreamedQueryTest.kt`; the W6-01…W6-04 items have their own tests in
+`Wave6Test.kt` (with the reducer race check). The stream is a Kotlin `Flow`; a JS stream that "consumes the signal"
+maps to `cancelOnUnsubscribe = true` (D20), and one that ignores it maps to the default. A `persister` gets the
+context it must pass on, so TanStack's pass-through `(queryFn, context) => queryFn({ ...context })` is
+`{ fn, context, _ -> fn(context) }`.
+
+streamedQuery #1 → TQ_streamedQuery_1_streamsDataFromAFlow
+streamedQuery #2 → TQ_streamedQuery_2_listChunksAreKeptAsItems
+streamedQuery #3 → TQ_streamedQuery_3_emptyStreamEndsWithAnEmptyList
+streamedQuery #4 → TQ_streamedQuery_4_resetIsTheDefaultOnRefetch
+streamedQuery #5 → TQ_streamedQuery_5_appendKeepsOldDataAndAddsChunks
+streamedQuery #6 → TQ_streamedQuery_6_replaceKeepsOldDataUntilTheStreamEnds
+streamedQuery #7 → TQ_streamedQuery_7_refetchCancelsTheRunningStream
+streamedQuery #8 → TQ_streamedQuery_8_cancelOnUnsubscribeStopsTheStream
+streamedQuery #9 → TQ_streamedQuery_9_streamContinuesAfterUnsubscribeByDefault
+streamedQuery #10 → TQ_streamedQuery_10a_cancelStopsAppendWrites, TQ_streamedQuery_10b_cancelStopsReplaceWrites; with the pass-through `persister`: TQ_streamedQuery_10c_cancelStopsAppendWritesThroughAPersister, TQ_streamedQuery_10d_cancelStopsReplaceWritesThroughAPersister
+streamedQuery #11 → TQ_streamedQuery_11_nonStreamedReplacementSurvivesTheOldStream
+streamedQuery #12 → TQ_streamedQuery_12_newStreamSurvivesTheOldStream
+streamedQuery #13 → TQ_streamedQuery_13_chunkQueuedJustBeforeCancelIsIgnored
+streamedQuery #14 → TQ_streamedQuery_14_noStreamStartsAfterCancelDuringADelayedQueryFn (case `queryFn`), TQ_streamedQuery_14b_noStreamStartsAfterCancelDuringADelayedPersister (case `persister`)
+streamedQuery #15 → N/A: JS lazy AbortSignal getter
+streamedQuery #16 → TQ_streamedQuery_16_customReducer
+streamedQuery #17 → TQ_streamedQuery_17_customReducerWithInitialValue
+streamedQuery #18 → N/A: query data is non-null in Kotlin (`TData : Any`), so a reducer cannot return null
+streamedQuery #19 → TQ_streamedQuery_19_resetRefetchErrorKeepsInitialData
+streamedQuery #20 → TQ_streamedQuery_20_fetchAfterAnInitialErrorResetsInResetMode
+streamedQuery #21 → TQ_streamedQuery_21_resetGoesBackToInitialDataAfterAnInitialError
+streamedQuery #22 → TQ_streamedQuery_22_replaceCallsTheReducerOncePerChunk
+
+## Summary
+
+Each TanStack row counted once (471 rows listed above). A ported row with a noted difference (DIFFERS, or
+queryClient #114 under D30) counts as ported.
+
+| Class | Rows | Which |
+|---|---|---|
+| Ported | 436 | Every row with a test name above |
+| Kept difference D30 (incl. D08/D30) | 7 | infiniteQueryBehavior #3, mutation #8, #9, queryClient #41, #157, retryer #6, timeoutManager #2 |
+| Kept difference D05 | 2 | mutationObserver #14, #15 (a throwing per-call hook is ignored) |
+| Kept difference D34 | 0 | D34 has no skipped row; queriesObserver #31 is ported as its native analog |
+| N/A | 21 | hydration (16 rows, W5-07 JS promise streaming), retryer #14, utils #79, #80 (`initialPromise`), streamedQuery #15 (lazy AbortSignal getter), #18 (data is never null) |
+| Still skipped: suspense, not in SPEC (§17) | 2 | queriesObserver #14, #15 |
+| Still skipped: no tracked-result proxy (W3-14 explicit props) | 2 | queriesObserver #26, #29 |
+| Still skipped: select on infinite queries (D16) | 1 | infiniteQueryObserver #1 |
+| **Total** | **471** | |

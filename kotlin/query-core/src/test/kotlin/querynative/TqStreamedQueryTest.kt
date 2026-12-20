@@ -212,10 +212,12 @@ class TqStreamedQueryTest {
         assertState(client.queryState(key), QueryStatus.Success, FetchStatus.Fetching, listOf(0, 1))
     }
 
-    private fun TQ_streamedQuery_10(mode: StreamRefetchMode, expected: List<Int>) = runTest {
+    /** #10 runs with and without a pass-through `persister` (TanStack `(queryFn, context) => queryFn({ ...context })`). */
+    private fun TQ_streamedQuery_10(mode: StreamRefetchMode, expected: List<Int>, passThrough: Boolean = false) = runTest {
         val client = testClient()
         client.setQueryData<List<Int>>(key) { listOf(99) }
-        val observer = QueryObserver(client, QueryOptions(key, queryFn = streamedQuery(mode) { numbers(3) }))
+        val persister: QueryPersister<List<Int>>? = if (passThrough) { fn, context, _ -> fn(context) } else null
+        val observer = QueryObserver(client, QueryOptions(key, persister = persister, queryFn = streamedQuery(mode) { numbers(3) }))
         observer.subscribe()
         advance(50)
         client.cancelQueries(key)
@@ -230,6 +232,14 @@ class TqStreamedQueryTest {
 
     @Test
     fun TQ_streamedQuery_10b_cancelStopsReplaceWrites() = TQ_streamedQuery_10(StreamRefetchMode.Replace, listOf(99))
+
+    @Test
+    fun TQ_streamedQuery_10c_cancelStopsAppendWritesThroughAPersister() =
+        TQ_streamedQuery_10(StreamRefetchMode.Append, listOf(99, 0), passThrough = true)
+
+    @Test
+    fun TQ_streamedQuery_10d_cancelStopsReplaceWritesThroughAPersister() =
+        TQ_streamedQuery_10(StreamRefetchMode.Replace, listOf(99), passThrough = true)
 
     @Test
     fun TQ_streamedQuery_11_nonStreamedReplacementSurvivesTheOldStream() = runTest {
@@ -304,6 +314,34 @@ class TqStreamedQueryTest {
                 delay(50)
                 streamed(it)
             },
+        )
+        observer.subscribe()
+        client.cancelQueries(key)
+        client.setQueryData<List<Int>>(key) { listOf(100) }
+        advance(100)
+        assertEquals(0, streamCalls)
+        assertEquals(listOf(100), client.queryData(key))
+        observer.unsubscribe()
+    }
+
+    @Test
+    fun TQ_streamedQuery_14b_noStreamStartsAfterCancelDuringADelayedPersister() = runTest {
+        val client = testClient()
+        client.setQueryData<List<Int>>(key) { listOf(99) }
+        var streamCalls = 0
+        val observer = QueryObserver(
+            client,
+            QueryOptions(
+                key,
+                persister = { fn, context, _ ->
+                    delay(50)
+                    fn(context)
+                },
+                queryFn = streamedQuery {
+                    streamCalls++
+                    numbers(1)
+                },
+            ),
         )
         observer.subscribe()
         client.cancelQueries(key)
