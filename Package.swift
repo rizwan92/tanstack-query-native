@@ -29,6 +29,11 @@ let package = Package(
             dependencies: ["QueryNative"],
             path: "swift/Tests/QueryNativeTests"
         ),
+        .testTarget(
+            name: "QueryNativeSwiftUITests",
+            dependencies: ["QueryNative", "QueryNativeSwiftUI"],
+            path: "swift/Tests/QueryNativeSwiftUITests"
+        ),
     ],
     swiftLanguageModes: [.v6]
 )
