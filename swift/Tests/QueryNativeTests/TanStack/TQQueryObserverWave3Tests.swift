@@ -129,7 +129,7 @@ final class TQQueryObserverWave3Tests: XCTestCase {
         let options = sleepingOptions(["k"], env.clock, delay: 100, "fetched")
         let observer = QueryObserver(client: env.client, options: options)
         let pending = Task { try await observer.fetchOptimistic(options) }
-        await waitForSleepers(env.clock, 2)
+        await waitForSleepers(env.clock, 1)
         await env.advance(10)
         env.client.setQueryData(["k"], "cached")
         let result = try await pending.value

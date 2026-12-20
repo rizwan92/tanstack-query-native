@@ -330,12 +330,12 @@ final class TQStreamedQueryTests: XCTestCase {
         assertStreamState(env.client.getQueryState(["k"], as: [Int].self), .success, .fetching, [0])
 
         subscription.cancel()
-        await streamTick(env, sleepers: 2) // the stream and the garbage-collection timer
+        await streamTick(env)
         await waitUntil { env.client.getQueryData(["k"], as: [Int].self) == [0, 1] }
         assertStreamState(env.client.getQueryState(["k"], as: [Int].self), .success, .fetching, [0, 1])
     }
 
-    /// TanStack also sets a pass-through `persister`; it changes nothing, so the persister is left out here.
+    /// With TanStack's pass-through `persister` (W5-04): cancelling stops the writes through the wrapper too.
     func test_TQ_streamedQuery_10_explicitCancelStopsAppendWritesWhenStreamIgnoresCancellation() async {
         await explicitCancelStopsWrites(.append, expected: [99, 0])
     }
@@ -348,9 +348,11 @@ final class TQStreamedQueryTests: XCTestCase {
         let env = TestEnv()
         env.client.setQueryData(["k"], [99])
         let stream = numbers(env, 3, ignoresCancellation: true)
-        let observer = QueryObserver(client: env.client, options: QueryOptions<[Int]>(
+        var options = QueryOptions<[Int]>(
             queryKey: ["k"], queryFn: streamedQuery(streamFn: { _ in stream }, refetchMode: mode)
-        ))
+        )
+        options.persister = { queryFn, context in try await queryFn(context) }
+        let observer = QueryObserver(client: env.client, options: options)
         let subscription = observer.subscribe()
         await streamTick(env)
         await waitForSleepers(env.clock, 1) // the first chunk was handled
@@ -444,6 +446,33 @@ final class TQStreamedQueryTests: XCTestCase {
                 return try await inner(context)
             }
         ))
+        let subscription = observer.subscribe()
+        await waitForSleepers(env.clock, 1)
+        await env.client.cancelQueries(["k"])
+        env.client.setQueryData(["k"], [100])
+        await env.advance(100)
+        await settle()
+        XCTAssertEqual(streamCalls.value, 0)
+        XCTAssertEqual(env.client.getQueryData(["k"], as: [Int].self), [100])
+        subscription.cancel()
+    }
+
+    /// The delay is in the `persister` (W5-04): it wraps the streamed query function, which checks for
+    /// cancellation before it starts the stream.
+    func test_TQ_streamedQuery_14_noStreamStartsAfterCancellationDuringDelayedPersister() async {
+        let env = TestEnv()
+        env.client.setQueryData(["k"], [99])
+        let streamCalls = Counter()
+        let clock = env.clock
+        var options = QueryOptions<[Int]>(queryKey: ["k"], queryFn: streamedQuery(streamFn: { _ in
+            streamCalls.increment()
+            return StreamTestNumbers(amount: 1, clock: clock)
+        }))
+        options.persister = { queryFn, context in
+            await streamTestUncancellableSleep(clock, 50)
+            return try await queryFn(context)
+        }
+        let observer = QueryObserver(client: env.client, options: options)
         let subscription = observer.subscribe()
         await waitForSleepers(env.clock, 1)
         await env.client.cancelQueries(["k"])

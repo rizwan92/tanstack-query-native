@@ -687,7 +687,7 @@ public final class PersistQueryClient {
         let clock = client.clock
         let ms = throttle.milliseconds ?? 0
         saveTask = Task { [weak self] in
-            do { try await clock.sleep(milliseconds: ms) } catch { return }
+            do { try await clock.sleepHousekeeping(milliseconds: ms) } catch { return }
             guard let self, !Task.isCancelled else { return }
             self.saveTask = nil
             try? await persistQueryClientSave(

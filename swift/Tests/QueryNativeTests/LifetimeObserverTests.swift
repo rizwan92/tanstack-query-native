@@ -352,4 +352,22 @@ final class LifetimeObserverTests: XCTestCase {
         XCTAssertEqual(second.result.data, 3, "D11: initialData fills an existing query with no data")
         XCTAssertEqual(empty.result.data, 3)
     }
+
+    /// `workSleeperCount` leaves out the gc timer, so `waitForSleepers` waits for the query function itself.
+    func test_manualClock_workSleepersLeaveOutGcTimers() async {
+        let env = TestEnv()
+        let clock = env.clock
+        let fetch = Task { [client = env.client] in
+            try await client.fetchQuery(QueryOptions<String>(queryKey: ["k"], queryFn: { _ in
+                try await clock.sleep(milliseconds: 10)
+                return "data"
+            }))
+        }
+        await waitUntil { clock.sleeperCount == 2 }
+        XCTAssertEqual(clock.workSleeperCount, 1, "the query function; the gc timer is housekeeping")
+        await env.advance(10)
+        _ = try? await fetch.value
+        XCTAssertEqual(clock.sleeperCount, 1, "only the gc timer is left")
+        XCTAssertEqual(clock.workSleeperCount, 0)
+    }
 }

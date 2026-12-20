@@ -1,6 +1,11 @@
-# Swift port of TanStack tests (Wave 1)
+# Swift port of TanStack tests
 
-One line per PORT or DIFFERS row in `conformance/tanstack/`. Tests live in `swift/Tests/QueryNativeTests/TanStack/`.
+One line per PORT, DIFFERS or FEATURE row in `conformance/tanstack/` (COVERED rows are listed in those tables).
+Row tests live in `swift/Tests/QueryNativeTests/TanStack/`; the SPEC item tests (`test_Wn_xx_…`) are in
+`swift/Tests/QueryNativeTests/WaveNTests.swift`. A row skipped in an early wave and ported later keeps its line
+in the early wave, pointing to the test and the wave that ported it. The summary table is at the end.
+
+## Wave 1
 
 cacheGc #4 → test_TQ_cacheGc_4_onlyReplacementTimerAfterRemovedFetchSettles
 cacheGc #5 → test_TQ_cacheGc_5_unsubscribeAfterClearLeavesRemovedQueryWithoutTimer
@@ -166,11 +171,11 @@ utils #71 → test_TQ_utils_71_nestedMapKeyOrderDoesNotMatter
 
 ## Wave 2
 
-FEATURE rows that need SPEC §12 features, and Wave 1 tests completed with them. Tests live in ; the W2 item tests are in .
+FEATURE rows that need SPEC §12 features, and Wave 1 tests completed with them. Tests live in `swift/Tests/QueryNativeTests/TanStack/`; the W2 item tests are in `swift/Tests/QueryNativeTests/Wave2Tests.swift`.
 
 focusManager #8 → test_TQ_focusManager_8_setupKeptAfterLastListenerLeaves (ported in Wave 3)
-hydration #20 → SKIPPED: needs Wave 5 (hydration)
-hydration #21 → SKIPPED: needs Wave 5 (hydration)
+hydration #20 → test_TQ_hydration_20_queryMetaRoundTrip (ported in Wave 5)
+hydration #21 → test_TQ_hydration_21_mutationMetaRoundTrip (ported in Wave 5)
 infiniteQueryObserver #1 → SKIPPED: needs select on infinite observers (D16, not in SPEC §12)
 infiniteQueryObserver #2 → test_TQ_infiniteQueryObserver_2_metaPassedToQueryFn
 mutation #11 → test_TQ_mutation_11_retryWaitsWhileUnfocused
@@ -182,14 +187,14 @@ mutationObserver #11 → test_TQ_mutationObserver_11_metaChangeUpdatesPendingMut
 notifyManager #5 → test_TQ_notifyManager_5_customBatchNotifyFunction (ported in Wave 3)
 notifyManager #6 → test_TQ_notifyManager_6_batchCallsSchedulesWithArguments (ported in Wave 3)
 onlineManager #9 → test_TQ_onlineManager_9_setupKeptAfterLastListenerLeaves (ported in Wave 3)
-queriesObserver #15 → SKIPPED: needs Wave 4 (QueriesObserver)
-queriesObserver #16 → SKIPPED: needs Wave 4 (QueriesObserver)
-queriesObserver #17 → SKIPPED: needs Wave 4 (QueriesObserver)
-queriesObserver #18 → SKIPPED: needs Wave 4 (QueriesObserver)
-queriesObserver #19 → SKIPPED: needs Wave 4 (QueriesObserver)
-queriesObserver #20 → SKIPPED: needs Wave 4 (QueriesObserver)
-queriesObserver #24 → SKIPPED: needs Wave 4 (QueriesObserver)
-queriesObserver #28 → SKIPPED: needs Wave 4 (QueriesObserver)
+queriesObserver #15 → SKIPPED: needs suspense (not in v0.1, SPEC §17); see Wave 4
+queriesObserver #16 → test_TQ_queriesObserver_16_throwOnErrorFailureNotifiesThoughCombinedUnchanged (ported in Wave 4)
+queriesObserver #17 → test_TQ_queriesObserver_17_failureWithoutThrowOnErrorDoesNotNotify (ported in Wave 4)
+queriesObserver #18 → test_TQ_queriesObserver_18_throwOnErrorFunctionTrueNotifies (ported in Wave 4)
+queriesObserver #19 → test_TQ_queriesObserver_19_throwOnErrorFunctionFalseDoesNotNotify (ported in Wave 4)
+queriesObserver #20 → test_TQ_queriesObserver_20_noNotificationWhileFailedThrowOnErrorQueryRefetches (ported in Wave 4)
+queriesObserver #24 → test_TQ_queriesObserver_24_newCombineFunctionRecomputes (ported in Wave 4)
+queriesObserver #28 → test_TQ_queriesObserver_28_falsyCombinedValuesAreCached (ported in Wave 4)
 query #4 → test_TQ_query_4_retryContinuesAfterFocusReturns
 query #26 → test_TQ_query_26_queryStoresMeta
 query #27 → test_TQ_query_27_metaReplacedByLaterOptions
@@ -202,8 +207,8 @@ query #55 → test_TQ_query_55_initialDataDoesNotCountAsDataUpdate (completed: i
 queryCache #5 → test_TQ_queryCache_5_addedEventForQueryWithInitialData (ported in Wave 3)
 queryCache #13 → test_TQ_queryCache_13_queryHashComputedFromKey
 queryCache #14 → test_TQ_queryCache_14_providedHashIsUsed
-queryClient #11 → SKIPPED: needs Wave 5 (persister)
-queryClient #13 → SKIPPED: needs Wave 5 (persister)
+queryClient #11 → test_TQ_queryClient_11_persisterDefaultsNetworkModeToOfflineFirst (ported in Wave 5)
+queryClient #13 → test_TQ_queryClient_13_explicitNetworkModeWinsOverPersister (ported in Wave 5)
 queryClient #16 → test_TQ_queryClient_16_setQueryDataUsesDefaultKeyHashFn
 queryClient #24 → test_TQ_queryClient_24_structuralSharingFalseStoresNewInstance
 queryClient #25 → test_TQ_queryClient_25_customStructuralSharingFunction
@@ -287,8 +292,8 @@ retryer #1 → test_TQ_retryer_1_cancelledRetryDoesNotPauseOffline
 retryer #1 → test_TQ_retryer_1_cancelledRetryDoesNotPauseUnfocused
 retryer #12 → test_TQ_retryer_12_offlineFirstRunsOnceThenPausesRetry
 retryer #13 → test_TQ_retryer_13_canFetchFollowsNetworkAndMode
-streamedQuery #19 → SKIPPED: needs Wave 4+ (streamedQuery)
-streamedQuery #21 → SKIPPED: needs Wave 4+ (streamedQuery)
+streamedQuery #19 → test_TQ_streamedQuery_19_resetRefetchErrorKeepsInitialData (ported in Wave 6)
+streamedQuery #21 → test_TQ_streamedQuery_21_resetToInitialDataOnRefetchAfterInitialError (ported in Wave 6)
 utils #1 → test_TQ_utils_1_customHashFunctionFromOptions
 utils #35 → test_TQ_utils_35_equalArrayKeepsPrevious
 utils #36 → test_TQ_utils_36_subsetArrayIsNew
@@ -303,8 +308,8 @@ utils #44 → SKIPPED: needs partial structural sharing (replaceEqualDeep inside
 utils #49 → SKIPPED: needs partial structural sharing (replaceEqualDeep inside changed values; SPEC §13 not planned)
 utils #50 → SKIPPED: needs partial structural sharing (replaceEqualDeep inside changed values; SPEC §13 not planned)
 utils #74 → test_TQ_utils_74_negativeTimeoutIsInvalid
-utils #79 → SKIPPED: needs Wave 5 (initialPromise)
-utils #80 → SKIPPED: needs Wave 5 (initialPromise)
+utils #79 → N/A: `initialPromise` is a JS promise handed to the retryer (W5-07); see Wave 5
+utils #80 → N/A: `initialPromise` is a JS promise handed to the retryer (W5-07); see Wave 5
 utils #81 → test_TQ_utils_81_skipQueryFunctionGivesMissingQueryFnError
 
 ## Wave 3
@@ -407,4 +412,195 @@ subscribable #5 → test_TQ_subscribable_5_hasListenersWhileSubscribed
 subscribable #6 → test_TQ_subscribable_6_noListenersAfterLastLeaves
 subscribable #7 → test_TQ_subscribable_7_hasListenersWhileOneRemains
 
-Still skipped after Wave 3: infiniteQueryObserver #1 (D16 infinite select), utils #41–#44, #49, #50 (partial structural sharing), and the Wave 4–6 rows above (QueriesObserver, hydration/persister, initialPromise, streamedQuery).
+Still skipped after Wave 3: infiniteQueryObserver #1 (D16 infinite select) and utils #41–#44, #49, #50 (partial structural sharing). The Wave 4–6 rows of Wave 2 are now ported (or N/A) as noted on their lines.
+
+## Wave 4
+
+One line per `queriesObserver` row (SPEC §14, W4-01…W4-04). Tests live in `swift/Tests/QueryNativeTests/TanStack/TQQueriesObserverTests.swift`; the W4 item tests are in `swift/Tests/QueryNativeTests/Wave4Tests.swift`. No other conformance file had a row blocked only by Wave 4 (streamedQuery #19, #21 were ported in Wave 6).
+
+Native difference used by every row: a `QueriesObserver` starts with each entry's optimistic result (`fetching` when subscribing will fetch), so TanStack's `idle → fetching` emissions are not counted. TanStack compares `combine` functions by reference; Swift compares `QueriesCombine` instances (rows #13, #21–#28).
+
+queriesObserver #1 → test_TQ_queriesObserver_1_optimisticReadForAnotherListKeepsCurrentSnapshot
+queriesObserver #2 → test_TQ_queriesObserver_2_returnsAllResults
+queriesObserver #3 → test_TQ_queriesObserver_3_queriesReturnsCurrentQueries
+queriesObserver #4 → test_TQ_queriesObserver_4_updatesWhenAQueryUpdates
+queriesObserver #5 → test_TQ_queriesObserver_5_observersReturnsChildObservers
+queriesObserver #6 → test_TQ_queriesObserver_6_updatesWhenAQueryIsRemoved
+queriesObserver #7 → test_TQ_queriesObserver_7_updatesWhenAQueryChangedPosition
+queriesObserver #8 → test_TQ_queriesObserver_8_doesNotUpdateWhenNothingChanged
+queriesObserver #9 → test_TQ_queriesObserver_9_subscribeTriggersEveryFetch
+queriesObserver #10 → test_TQ_queriesObserver_10_observerSurvivesWhileASubscriptionRemains (first handler sees no emission: results start optimistic)
+queriesObserver #11 → test_TQ_queriesObserver_11_duplicateKeysInDifferentPositions
+queriesObserver #12 → test_TQ_queriesObserver_12_notifiesWhenSetQueriesChangesResults
+queriesObserver #13 → test_TQ_queriesObserver_13_addedQueriesRecomputeCombinedWithStableCombine
+queriesObserver #14 → SKIPPED: needs suspense (not in v0.1, SPEC §17)
+queriesObserver #15 → SKIPPED: needs suspense (not in v0.1, SPEC §17)
+queriesObserver #16 → test_TQ_queriesObserver_16_throwOnErrorFailureNotifiesThoughCombinedUnchanged
+queriesObserver #17 → test_TQ_queriesObserver_17_failureWithoutThrowOnErrorDoesNotNotify
+queriesObserver #18 → test_TQ_queriesObserver_18_throwOnErrorFunctionTrueNotifies
+queriesObserver #19 → test_TQ_queriesObserver_19_throwOnErrorFunctionFalseDoesNotNotify
+queriesObserver #20 → test_TQ_queriesObserver_20_noNotificationWhileFailedThrowOnErrorQueryRefetches
+queriesObserver #21 → test_TQ_queriesObserver_21_removedQueriesRecomputeCombinedWithStableCombine
+queriesObserver #22 → test_TQ_queriesObserver_22_noStaleCombinedWhenQueryUpdatesBeforeSetQueries
+queriesObserver #23 → test_TQ_queriesObserver_23_replacedQueriesSameLengthRecomputeCombined
+queriesObserver #24 → test_TQ_queriesObserver_24_newCombineFunctionRecomputes
+queriesObserver #25 → test_TQ_queriesObserver_25_combinedWithoutResultsUsesOptimisticResults
+queriesObserver #26 → test_TQ_queriesObserver_26_notifyOnChangePropsEntryResultIsUsedDirectly (native analog: no tracking proxy; entry's notifyOnChangeProps filters notifications)
+queriesObserver #27 → test_TQ_queriesObserver_27_cachedCombinedWhenNothingChanged
+queriesObserver #28 → test_TQ_queriesObserver_28_falsyCombinedValuesAreCached (cases 0, -0.0, NaN, false, "", nil String?, nil Int?, Int64 0)
+queriesObserver #29 → SKIPPED: no tracked-result proxy on native (SwiftUI Observation tracks reads; W3-14)
+queriesObserver #30 → test_TQ_queriesObserver_30_queryAddedWhileSubscribedIsSubscribed
+queriesObserver #31 → test_TQ_queriesObserver_31_movedOffQueryIsReleasedAfterRemoval (native analog of the WeakRef/gc check: weak reference becomes nil)
+
+Totals: 31 rows; 28 ported (3 as native analogs), 3 skipped (#14, #15 suspense; #29 tracked proxy).
+
+## Wave 5
+
+One line per TanStack row that needed SPEC §15 (W5-01 … W5-07). Tests live in
+`swift/Tests/QueryNativeTests/TanStack/TQHydrationTests.swift` (hydration rows) and
+`swift/Tests/QueryNativeTests/TanStack/TQPersistWave5Tests.swift` (the other rows). The W5 item tests are in
+`swift/Tests/QueryNativeTests/Wave5Tests.swift`.
+
+Where TanStack does `JSON.parse(JSON.stringify(dehydrated))`, the Swift test goes through
+`JSONDehydratedStateCodec` (each key's data type is registered).
+
+### hydration.test.tsx (30 FEATURE rows, all ported)
+
+hydration #1 → test_TQ_hydration_1_dehydrateQueryWithoutCallbacks
+hydration #2 → test_TQ_hydration_2_dehydrateQuerySerializesData
+hydration #4 → test_TQ_hydration_4_serializableValuesRoundTrip (no `null` data: nil is never data, D30; the mixed array is `[String]`)
+hydration #5 → test_TQ_hydration_5_shouldDehydrateQueryFalseExcludesQueries
+hydration #6 → test_TQ_hydration_6_hydratedQueryUsesNewClientGcTime
+hydration #7 → test_TQ_hydration_7_hydrateDefaultOptionsApplyToQueries
+hydration #8 → test_TQ_hydration_8_clientDehydrateAndHydrateDefaults (the restored error is a `PersistedError` with the original description)
+hydration #9 → test_TQ_hydration_9_clientMutationDehydrateAndHydrateDefaults
+hydration #10 → test_TQ_hydration_10_complexKeysRoundTrip
+hydration #11 → test_TQ_hydration_11_onlySuccessfulQueriesByDefault
+hydration #12 → test_TQ_hydration_12_shouldDehydrateQueryFilters
+hydration #13 → test_TQ_hydration_13_olderHydratedQueryDoesNotOverwrite
+hydration #14 → test_TQ_hydration_14_newerHydratedQueryOverwrites
+hydration #15 → test_TQ_hydration_15_pausedMutationContinuesAfterHydration (hooks checked through the mutation cache callbacks: `MutationDefaults` holds no hooks on Swift)
+hydration #16 → test_TQ_hydration_16_shouldDehydrateMutationFalseExcludesMutations
+hydration #17 → test_TQ_hydration_17_mutationBetweenRetriesIsNotDehydrated
+hydration #18 → test_TQ_hydration_18_emptyStatesHydrate
+hydration #19 → test_TQ_hydration_19_hydratedRunningQueryIsIdle
+hydration #20 → test_TQ_hydration_20_queryMetaRoundTrip
+hydration #21 → test_TQ_hydration_21_mutationMetaRoundTrip
+hydration #22 → test_TQ_hydration_22_hydratingExistingQueryKeepsFetchStatus
+hydration #23 → test_TQ_hydration_23_mutationScopeRoundTrip
+hydration #27 → test_TQ_hydration_27_transformsResolvedQueryData
+hydration #28 → test_TQ_hydration_28_newerTransformedQueryOverwrites
+hydration #36 → test_TQ_hydration_36_infiniteQueryTypeIsDehydrated
+hydration #37 → test_TQ_hydration_37_hydratedInfiniteQueryRefetchesPages
+hydration #38 → test_TQ_hydration_38_infiniteTypeSurvivesRoundTrip
+hydration #39 → test_TQ_hydration_39_refetchAfterHydrationKeepsPagesStructure
+hydration #40 → test_TQ_hydration_40_infiniteTypeKeptAfterSetOptions
+hydration #41 → test_TQ_hydration_41_refetchAfterHydrationRestoresAllPages
+
+hydration #3 → N/A: promise of a pending query, or its error redaction (W5-07)
+hydration #24 → N/A: promise of a pending query, or its error redaction (W5-07)
+hydration #25 → N/A: promise of a pending query, or its error redaction (W5-07)
+hydration #26 → N/A: promise of a pending query, or its error redaction (W5-07)
+hydration #29 → N/A: promise of a pending query, or its error redaction (W5-07)
+hydration #30 → N/A: promise of a pending query, or its error redaction (W5-07)
+hydration #31 → N/A: promise of a pending query, or its error redaction (W5-07)
+hydration #32 → N/A: promise of a pending query, or its error redaction (W5-07)
+hydration #33 → N/A: promise of a pending query, or its error redaction (W5-07)
+hydration #34 → N/A: promise of a pending query, or its error redaction (W5-07)
+hydration #35 → N/A: promise of a pending query, or its error redaction (W5-07)
+hydration #42 → N/A: promise of a pending query, or its error redaction (W5-07)
+hydration #43 → N/A: promise of a pending query, or its error redaction (W5-07)
+hydration #44 → N/A: promise of a pending query, or its error redaction (W5-07)
+hydration #45 → N/A: promise of a pending query, or its error redaction (W5-07)
+hydration #46 → N/A: promise of a pending query, or its error redaction (W5-07)
+
+### Other rows that only Wave 5 blocked
+
+mutation #5 → test_TQ_mutation_5_restoredMutationResumes (hooks on the options: `MutationDefaults` holds no hooks on Swift)
+mutation #34 → test_TQ_mutation_34_restoredPausedMutationContinues
+query #15 → test_TQ_query_15_hydratedQueryResetsToDefaultState
+query #49 → test_TQ_query_49_persisterProvidesData
+queryClient #11 → test_TQ_queryClient_11_persisterDefaultsNetworkModeToOfflineFirst
+queryClient #13 → test_TQ_queryClient_13_explicitNetworkModeWinsOverPersister
+queryClient #155 → test_TQ_queryClient_155_restoredPausedMutationResumesOnReconnect
+infiniteQueryBehavior #10 → test_TQ_infiniteQueryBehavior_10_persisterWrapsInfiniteFetch
+queryObserver #73 → test_TQ_queryObserver_73_fetchStatusIdleWhileRestoring (`client.isRestoring` replaces `_optimisticResults: 'isRestoring'`)
+
+retryer #14 → N/A: `initialPromise` is a JS promise handed to the retryer (W5-07); so are utils #79, #80 (lines in Wave 2).
+
+streamedQuery #10 and #14 (persister) also use a persister; they are listed under Wave 6.
+
+### W5 item tests
+
+W5-01 → test_W5_01_dehydrateDefaultsAndOptions
+W5-02 → test_W5_02_hydrateRules, test_W5_02_queryWithoutDataIsRetypedOnFirstBuild, test_W5_02_infiniteQueryStaysInfiniteAndRefetchesAllPages
+W5-03 → test_W5_03_hydratedPausedMutationRunsWithDefaultsFunction
+W5-04 → test_W5_04_persisterWrapsQueryFunction
+W5-05 → test_W5_05_isRestoringHoldsFetchesUntilRestored
+W5-06 → test_W5_06_persistQueryClientRestoresThenSavesThrottled, test_W5_06_maxAgeAndBusterDiscardSnapshot, test_W5_06_filePersisterRoundTrip, test_W5_06_codecSkipsUnregisteredAndKeepsErrorsAsText
+W5-07 → N/A on native (no test)
+
+Totals: 39 TanStack rows ported (30 hydration + 9 others), 19 rows N/A (16 hydration + 3 initialPromise),
+11 W5 tests. Swift suite: 500 tests.
+
+## Wave 6
+
+One line per row of `conformance/tanstack/streamedQuery.md`. Row tests live in
+`swift/Tests/QueryNativeTests/TanStack/TQStreamedQueryTests.swift`; the SPEC §16 item tests (`test_W6_xx_…`) are in
+`swift/Tests/QueryNativeTests/Wave6Tests.swift`.
+
+Mapping notes:
+- TanStack aborts a stream only when the stream reads `context.signal`. Swift task cancellation always reaches the
+  stream, so "the stream ignores the signal" is ported as a stream whose clock sleeps ignore cancellation.
+- "Abort when unsubscribed" is opt-in on native: `cancelOnUnsubscribe: true` (D20).
+
+streamedQuery #1 → test_TQ_streamedQuery_1_streamsDataFromAnAsyncSequence
+streamedQuery #2 → test_TQ_streamedQuery_2_arrayChunksAreKeptAsItems
+streamedQuery #3 → test_TQ_streamedQuery_3_emptyStreamEndsWithEmptyList
+streamedQuery #4 → test_TQ_streamedQuery_4_resetOnRefetch
+streamedQuery #5 → test_TQ_streamedQuery_5_refetchModeAppend
+streamedQuery #6 → test_TQ_streamedQuery_6_refetchModeReplace
+streamedQuery #7 → test_TQ_streamedQuery_7_refetchCancelsRunningStream
+streamedQuery #8 → test_TQ_streamedQuery_8_cancelOnUnsubscribeStopsStream (with `cancelOnUnsubscribe: true`, D20)
+streamedQuery #9 → test_TQ_streamedQuery_9_streamContinuesAfterUnsubscribeByDefault
+streamedQuery #10 (append) → test_TQ_streamedQuery_10_explicitCancelStopsAppendWritesWhenStreamIgnoresCancellation (with TanStack's pass-through persister, W5-04)
+streamedQuery #10 (replace) → test_TQ_streamedQuery_10_explicitCancelStopsReplaceWritesWhenStreamIgnoresCancellation (with TanStack's pass-through persister, W5-04)
+streamedQuery #11 → test_TQ_streamedQuery_11_nonStreamedReplacementSurvivesOldStream
+streamedQuery #12 → test_TQ_streamedQuery_12_newStreamSurvivesOldStream
+streamedQuery #13 → test_TQ_streamedQuery_13_chunkQueuedJustBeforeCancellationIsIgnored
+streamedQuery #14 (queryFn) → test_TQ_streamedQuery_14_noStreamStartsAfterCancellationDuringDelayedQueryFn
+streamedQuery #14 (persister) → test_TQ_streamedQuery_14_noStreamStartsAfterCancellationDuringDelayedPersister (ported in the follow-up, after Wave 5)
+streamedQuery #15 → N/A: JS lazy `AbortSignal` getter
+streamedQuery #16 → test_TQ_streamedQuery_16_customReducer
+streamedQuery #17 → test_TQ_streamedQuery_17_customReducerWithInitialValue
+streamedQuery #18 → test_TQ_streamedQuery_18_reducerMayReturnNil
+streamedQuery #19 → test_TQ_streamedQuery_19_resetRefetchErrorKeepsInitialData
+streamedQuery #20 → test_TQ_streamedQuery_20_fetchAfterInitialErrorIsResetRefetch
+streamedQuery #21 → test_TQ_streamedQuery_21_resetToInitialDataOnRefetchAfterInitialError
+streamedQuery #22 → test_TQ_streamedQuery_22_replaceDoesNotCallReducerTwice
+
+### SPEC §16 item tests
+
+W6-01 → test_W6_01_dataWrittenPerChunkAndStreamErrorIsQueryError, test_W6_01_fetchQueryReturnsTheCollectedData
+W6-02 → test_W6_02_reducerFoldsChunksFromInitialValue, test_W6_02_throwingReducerFailsTheFetch
+W6-03 → test_W6_03_replaceKeepsOldDataWhenTheNewStreamFails, test_W6_03_appendBuildsOnSetQueryData
+W6-04 → test_W6_04_cancelStopsCollectingAndKeepsCollectedData, test_W6_04_cancelOnUnsubscribeStopsTheStream,
+test_W6_04_streamKeepsRunningAfterUnsubscribeByDefault, test_W6_04_refetchWithoutCancelJoinsTheRunningStream
+W6-01 (follow-up: the stream finds its query by the query's own hash, `QueryFunctionContext.queryHash`) → test_W6_01_streamWritesPerChunkWithQueryOwnKeyHashFn, test_W6_01_contextCarriesQueryOwnHash
+
+## Summary
+
+One count per TanStack row listed above (an `it.each` row with several cases counts once; a row skipped in an
+early wave and ported later counts as ported).
+
+| Class | Count | Rows |
+|---|---|---|
+| Ported (a Swift test) | 432 | |
+| Kept native difference (D30) | 6 | infiniteQueryBehavior #3, mutation #8, #9, queryClient #157, retryer #6, timeoutManager #2 |
+| N/A on native | 21 | hydration #3, #24–#26, #29–#35, #42–#46 (W5-07), retryer #14, utils #79, #80 (`initialPromise`), streamedQuery #15 (`AbortSignal` getter), subscribable #8 (D23) |
+| Impossible in Swift | 2 | mutationObserver #14, #15 (per-call hooks cannot throw, so D05 holds by type) |
+| Still skipped | 10 | infiniteQueryObserver #1 (D16 infinite select), queriesObserver #14, #15 (suspense, SPEC §17), queriesObserver #29 (no tracked-result proxy), utils #41–#44, #49, #50 (partial structural sharing) |
+| **Total listed** | **471** | every PORT, DIFFERS and FEATURE row (453) plus 18 table-N/A rows given a line |
+
+The other 192 of TanStack's 663 rows are not listed here: 93 COVERED (our tests already check them, see the
+`tanstack/` tables) and 99 N/A in those tables.

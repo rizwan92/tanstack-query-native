@@ -271,7 +271,7 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         setState(newState, .fetch)
         let client = cache?.client
         let context = client.map {
-            FetchContext(queryKey: queryKey, client: $0, meta: opts.meta, data: state.data, direction: direction)
+            FetchContext(queryKey: queryKey, queryHash: queryHash, client: $0, meta: opts.meta, data: state.data, direction: direction)
         }
         let clock = self.clock
         let task = Task { [self] () async throws -> T in
@@ -537,7 +537,7 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         guard observers.isEmpty, let ms = options.gcTime.milliseconds else { return }
         let clock = self.clock
         gcTask = Task { [weak self] in
-            do { try await clock.sleep(milliseconds: ms) } catch { return }
+            do { try await clock.sleepHousekeeping(milliseconds: ms) } catch { return }
             self?.optionalRemove()
         }
     }

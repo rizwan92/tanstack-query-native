@@ -297,7 +297,7 @@ final class TQQueryClientTests: XCTestCase {
                 return "data2"
             }))
         }
-        await waitForSleepers(clock, 2)
+        await waitForSleepers(clock, 1)
         await env.advance(10)
         await client.cancelQueries()
         let value = try await pending.value

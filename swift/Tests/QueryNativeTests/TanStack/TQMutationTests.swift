@@ -13,7 +13,7 @@ final class TQMutationTests: XCTestCase {
     /// Advances the clock 10 ms at a time until `done` holds (functions and hooks sleep on the clock).
     private func drive(_ env: TestEnv, step: Int64 = 10, until done: () -> Bool) async {
         for _ in 0..<100 {
-            await waitUntil { done() || env.clock.sleeperCount > 0 }
+            await waitUntil { done() || env.clock.workSleeperCount > 0 }
             if done() { return }
             await env.advance(step)
         }

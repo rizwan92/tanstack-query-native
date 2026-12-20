@@ -222,7 +222,7 @@ final class TQQueryClientWave3Tests: XCTestCase {
         var options = sleepingOptions(["k"], env.clock, delay: 1000, "data2")
         options.staleTime = 0
         let fetch = Task { [client = env.client] in try await client.fetchQuery(options) }
-        await waitForSleepers(env.clock, 2)
+        await waitForSleepers(env.clock, 1)
         await env.advance(10)
         await env.client.cancelQueries(QueryFilters(queryKey: ["k"]), revert: false)
         _ = try? await fetch.value
