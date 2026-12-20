@@ -405,7 +405,7 @@ needed it is ported.
 - W6-04 **Cancel** stops collecting the stream; the data collected so far stays. With
   `cancelOnUnsubscribe` (D20) leaving the screen stops the stream.
 
-## 17. Wave 7: core fixes found by the adapter tests
+## 17. Wave 7: core fixes found by the adapter tests (backlog, not built yet)
 
 - W7-01 **Optional fetch on option change** (TanStack `shouldFetchOptionally`): when an observer's key
   changes or `enabled` turns on, it fetches if the (new) query is stale, ignoring `refetchOnMount` and
