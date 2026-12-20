@@ -79,6 +79,8 @@ public data class InfiniteQueryOptions<TPage : Any, TParam>(
     val meta: QueryMeta? = null,
     /** See [QueryOptions.notifyOnChangeProps]. */
     val notifyOnChangeProps: NotifyOnChangeProps? = null,
+    /** See [QueryOptions.persister]; it wraps the whole page fetch, so it runs once per fetch (W5-04). */
+    val persister: QueryPersister<InfiniteData<TPage, TParam>>? = null,
     /**
      * How many pages a full fetch loads (W3-10, TanStack `pages`): with no data it loads up to this many pages with
      * `getNextPageParam`, stopping early when that returns null. Null = one page, or as many as are loaded on refetch.
@@ -126,7 +128,8 @@ public data class InfiniteQueryOptions<TPage : Any, TParam>(
         queryKeyHashFn = queryKeyHashFn,
         meta = meta,
         notifyOnChangeProps = notifyOnChangeProps,
-        queryFn = if (isSkipToken(queryFn)) skipToken else ::fetchPages,
+        persister = persister,
+        queryFn = if (isSkipToken(queryFn)) skipToken else InfinitePagesFn(::fetchPages),
     )
 
     private suspend fun fetchPages(ctx: QueryFunctionContext): InfiniteData<TPage, TParam> {
@@ -184,6 +187,13 @@ public data class InfiniteQueryOptions<TPage : Any, TParam>(
         }
         return InfiniteData(fetched.toList(), params.toList())
     }
+}
+
+/** The query function of an infinite query: marks the query as infinite (W5-02) and loads its pages. */
+internal data class InfinitePagesFn<T>(
+    private val fetch: suspend (QueryFunctionContext) -> T,
+) : suspend (QueryFunctionContext) -> T {
+    override suspend fun invoke(p1: QueryFunctionContext): T = fetch(p1)
 }
 
 private class RefetchProgress<TPage, TParam> {

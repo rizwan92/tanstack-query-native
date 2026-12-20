@@ -86,13 +86,17 @@ public class QueryCache(
     public fun <T : Any> build(options: QueryOptions<T>): Query<T> = buildResolved(client.resolve(options))
 
     @Suppress("UNCHECKED_CAST")
-    internal fun <T : Any> buildResolved(options: ResolvedQueryOptions<T>): Query<T> {
+    internal fun <T : Any> buildResolved(
+        options: ResolvedQueryOptions<T>,
+        initialState: QueryState<T>? = null,
+        infinite: Boolean = false,
+    ): Query<T> {
         val (query, created) = synchronized(lock) {
             val existing = queries[options.queryHash]
             if (existing != null) {
                 existing as Query<T> to false
             } else {
-                val q = Query(client, options.queryKey, options)
+                val q = Query(client, options.queryKey, options, initialState, infinite)
                 queries[options.queryHash] = q
                 q to true
             }

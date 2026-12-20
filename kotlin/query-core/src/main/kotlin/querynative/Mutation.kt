@@ -12,6 +12,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.time.Duration
 import kotlin.time.Duration.Companion.minutes
@@ -160,12 +161,24 @@ public class Mutation<TData, TVariables, TContext> internal constructor(
     private val client: QueryClient,
     private val cache: MutationCache,
     options: MutationOptions<TData, TVariables, TContext>,
+    /** W5-02: a hydrated state; a `Pending` one makes this a restored mutation that [resume] runs. */
+    initialState: MutationState<TData, TVariables, TContext>? = null,
 ) {
     private val lock = Any()
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     private val observers = mutableListOf<MutationObserver<*, *, *>>()
-    private val mutableState = MutableStateFlow(MutationState<TData, TVariables, TContext>())
-    private val done = CompletableDeferred<Unit>()
+    private val mutableState = MutableStateFlow(initialState ?: MutationState())
+
+    /** W5-03: restored as pending and not yet resumed; [resume] runs it once. */
+    private val restoredWaiting = AtomicBoolean(initialState?.status == MutationStatus.Pending)
+
+    /** True while this is a restored pending mutation that nothing has resumed yet (W5-03). */
+    internal val isRestoredWaiting: Boolean get() = restoredWaiting.get()
+    private val done = CompletableDeferred<Unit>().also {
+        // A hydrated mutation that already settled is done; it never runs here.
+        val status = initialState?.status
+        if (status == MutationStatus.Success || status == MutationStatus.Error) it.complete(Unit)
+    }
     private var gcTime: Duration = options.gcTime ?: DEFAULT_GC_TIME
     private var gcJob: Job? = null
     private var removed = false
@@ -293,13 +306,48 @@ public class Mutation<TData, TVariables, TContext> internal constructor(
                 submittedAt = client.clock.now(),
             )
         }
-        var context: TContext? = null
-        try {
+        return run(start, networkMode, variables) {
+            var context: TContext? = null
             cache.onMutate?.invoke(functionContext(), variables, this)
             start.onMutate?.let { onMutate ->
                 context = onMutate(functionContext(), variables)
                 update(MutationAction.Pending) { it.copy(context = context) }
             }
+            context
+        }
+    }
+
+    /**
+     * Runs a restored (hydrated) pending mutation with its stored variables and context (W5-03, TanStack `continue`).
+     * `onMutate` does not run again; the function comes from the options, usually from `setMutationDefaults` for its
+     * key. Any other mutation is not started again: this waits until it settles and returns its data or throws its
+     * error.
+     */
+    @Suppress("UNCHECKED_CAST")
+    public suspend fun resume(): TData {
+        if (!restoredWaiting.compareAndSet(true, false)) {
+            check(mutableState.value.status != MutationStatus.Idle) { "This mutation never ran; use execute" }
+            awaitDone()
+            val s = mutableState.value
+            s.error?.let { throw it }
+            return s.data as TData
+        }
+        val start = currentOptions
+        val networkMode = start.networkMode ?: NetworkMode.Online
+        update(MutationAction.Pending) { it.copy(isPaused = !cache.canRun(this) || !client.canStart(networkMode)) }
+        val restored = mutableState.value
+        return run(start, networkMode, restored.variables as TVariables) { restored.context }
+    }
+
+    private suspend fun run(
+        start: MutationOptions<TData, TVariables, TContext>,
+        networkMode: NetworkMode,
+        variables: TVariables,
+        prepare: suspend () -> TContext?,
+    ): TData {
+        var context: TContext? = null
+        try {
+            context = prepare()
             cache.awaitTurn(this)
             if (client.canStart(networkMode) && mutableState.value.isPaused) {
                 update(MutationAction.Continue) { it.copy(isPaused = false) }

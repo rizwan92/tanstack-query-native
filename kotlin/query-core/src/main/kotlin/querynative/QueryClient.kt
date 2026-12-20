@@ -9,6 +9,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.emitAll
@@ -53,6 +55,40 @@ public class QueryClient(
     private val mutationDefaults = CopyOnWriteArrayList<Pair<QueryKey, MutationOptions<*, *, *>>>()
     private val changes = MutableStateFlow(0L)
     private var managerHandles: List<DisposableHandle> = emptyList()
+    private var restoringCount = 0
+    private val restoringState = MutableStateFlow(false)
+
+    /**
+     * True while a persisted cache is being restored (W5-05), e.g. by [persistQueryClient]. Observers that subscribe
+     * meanwhile do not fetch and focus or reconnect do not refetch; when restoring ends, those observers apply the
+     * mount rule to the restored data.
+     */
+    public val isRestoring: StateFlow<Boolean> = restoringState.asStateFlow()
+
+    /** Runs [block] (an app's own cache restore) with [isRestoring] set (W5-05); nested calls are counted. */
+    public suspend fun <R> restoring(block: suspend () -> R): R {
+        beginRestoring()
+        try {
+            return block()
+        } finally {
+            endRestoring()
+        }
+    }
+
+    internal fun beginRestoring() {
+        synchronized(lock) {
+            restoringCount++
+            restoringState.value = true
+        }
+    }
+
+    internal fun endRestoring() {
+        val ended = synchronized(lock) {
+            restoringCount = (restoringCount - 1).coerceAtLeast(0)
+            (restoringCount == 0).also { if (it) restoringState.value = false }
+        }
+        if (ended) notifyManager.batch { onTrigger { it.onRestored() } }
+    }
 
     init {
         queryCache.attach(this)
@@ -422,10 +458,13 @@ public class QueryClient(
         select: (Mutation<*, *, *>) -> R,
     ): Flow<List<R>> = changes.map { mutationState(filters, select) }.distinctUntilChanged()
 
-    /** Runs paused mutations now if online; offline they stay paused until reconnect (B43, D33). */
+    /**
+     * Runs paused mutations now if online; offline they stay paused until reconnect (B43, D33). Live paused mutations
+     * already continue the moment the network is back; this also starts restored (hydrated) pending mutations, with the
+     * mutation function from `setMutationDefaults` for their key (W5-03). Fire and forget.
+     */
     public fun resumePausedMutations() {
-        // Paused mutations already continue the moment the network is back, and offline they stay paused (D33),
-        // so there is nothing to start here.
+        if (onlineManager.isOnline) mutationCache.resumeRestored()
     }
 
     /** Removes every query and every mutation. */
@@ -471,6 +510,7 @@ public class QueryClient(
 
     /** D26: paused mutations resume first; queries refetch on reconnect after those mutations settle. */
     private fun onOnline() {
+        mutationCache.resumeRestored() // W5-03: restored mutations resume on reconnect too
         val paused = mutationCache.getAll().filter { it.state.value.isPaused }
         if (paused.isEmpty()) {
             onTrigger { it.onReconnect() }
@@ -483,6 +523,7 @@ public class QueryClient(
     }
 
     private fun onTrigger(action: (QueryObserver<*, *>) -> Unit) {
+        if (restoringState.value) return // W5-05: no refetch while the cache is restored
         queryCache.getAll().forEach { query -> query.observersSnapshot().forEach(action) }
     }
 }

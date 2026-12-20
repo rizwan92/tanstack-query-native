@@ -13,10 +13,14 @@ import kotlin.time.Duration
 
 /** One cache entry: the state for one key, its observers and its running fetch. */
 public class Query<T : Any> internal constructor(
-    private val client: QueryClient,
+    internal val client: QueryClient,
     /** The key of this entry. */
     public val queryKey: QueryKey,
     options: ResolvedQueryOptions<T>,
+    /** W5-02: the hydrated state to start from instead of the initial state. */
+    initialState: QueryState<T>? = null,
+    /** W5-02: a hydrated infinite query stays infinite before any infinite options reach it. */
+    infinite: Boolean = false,
 ) {
     /** The cache id of this entry, from `queryKeyHashFn` (default [hashQueryKey]) (W2-14). */
     public val queryHash: String = options.queryHash
@@ -41,7 +45,16 @@ public class Query<T : Any> internal constructor(
     internal var options: ResolvedQueryOptions<T> = options
         private set
 
-    private val mutableState = MutableStateFlow(initialStateOf(options))
+    private val mutableState = MutableStateFlow(initialState ?: initialStateOf(options))
+
+    @Volatile
+    private var infinite: Boolean = infinite || options.isInfinite
+
+    /**
+     * [QueryType.Infinite] once infinite-query options reached this query or it was hydrated as one (W5-02). It stays
+     * infinite after later plain options.
+     */
+    public val queryType: QueryType get() = if (infinite) QueryType.Infinite else QueryType.Query
 
     /** The `meta` of the latest options given to this query (W2-06). */
     public val meta: QueryMeta? get() = synchronized(lock) { options.meta }
@@ -109,6 +122,7 @@ public class Query<T : Any> internal constructor(
 
     private fun setOptionsLocked(newOptions: ResolvedQueryOptions<T>) {
         options = newOptions
+        if (newOptions.isInfinite) infinite = true
         if (newOptions.gcTime > gcTime) gcTime = newOptions.gcTime
         // initialData fills any query that has no data, even while a fetch runs (D11). It is not a data update:
         // dataUpdateCount stays as it is, and a running fetch keeps its fetchStatus.
@@ -271,7 +285,7 @@ public class Query<T : Any> internal constructor(
                 },
                 mayRetry = { !run.retryStopped },
             ) {
-                opts.queryFn(QueryFunctionContext(client, queryKey, opts.meta, direction, mutableState.value.data, run.scratch))
+                opts.runQueryFn(QueryFunctionContext(client, queryKey, opts.meta, direction, mutableState.value.data, run.scratch), this@Query)
             }
             // W2-13: equal data keeps the old instance. A throwing custom sharing function fails the fetch.
             val shared = opts.share(mutableState.value.data, data)
@@ -402,6 +416,20 @@ public class Query<T : Any> internal constructor(
         )
     }
 
+    /**
+     * W5-02: replaces the state with a hydrated one when it holds newer data (`dataUpdatedAt`). The fetch status stays
+     * as it is, so a running fetch keeps running and still writes its result.
+     */
+    internal fun hydrate(hydrated: QueryState<T>) {
+        val changed = synchronized(lock) {
+            val s = mutableState.value
+            if (hydrated.dataUpdatedAt <= s.dataUpdatedAt) return@synchronized false
+            mutableState.value = hydrated.copy(fetchStatus = s.fetchStatus)
+            true
+        }
+        if (changed) notifyObservers(QueryAction.SetState)
+    }
+
     internal fun invalidate() {
         val changed = synchronized(lock) {
             val s = mutableState.value
@@ -429,4 +457,13 @@ public class Query<T : Any> internal constructor(
     }
 
     override fun toString(): String = "Query($queryKey)"
+}
+
+/** What kind of query an entry is (W5-02): a plain query or an infinite (paged) query. */
+public enum class QueryType {
+    /** A plain query. */
+    Query,
+
+    /** An infinite query: its data is [InfiniteData] and a refetch reloads every page. */
+    Infinite,
 }
