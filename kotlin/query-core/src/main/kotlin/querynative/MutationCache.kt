@@ -1,5 +1,8 @@
 package querynative
 
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
@@ -103,12 +106,17 @@ public class MutationCache(
         }
     }
 
-    /** A new idle mutation with [options] merged over the defaults (B45); run it with [Mutation.execute]. */
+    /**
+     * A new mutation with [options] merged over the defaults (B45). Without [state] it is idle: run it with
+     * [Mutation.execute]. With a [state] (W5-02, as `hydrate` does) it starts from that state; a `Pending` state makes
+     * it a restored mutation that [QueryClient.resumePausedMutations] or [Mutation.resume] runs.
+     */
     public fun <TData, TVariables, TContext> build(
         options: MutationOptions<TData, TVariables, TContext>,
+        state: MutationState<TData, TVariables, TContext>? = null,
     ): Mutation<TData, TVariables, TContext> {
         val merged = client.mergeMutationOptions(options)
-        val mutation = Mutation(client, this, merged)
+        val mutation = Mutation(client, this, merged, state)
         synchronized(lock) {
             mutations += mutation
             merged.scope?.let { scopes.getOrPut(it) { mutableListOf() } += mutation }
@@ -182,6 +190,12 @@ public class MutationCache(
                 owner?.errorHandler?.invoke(e)
             }
         }
+    }
+
+    /** W5-03: starts every restored pending mutation that nothing has resumed yet; returns their runs. */
+    internal fun resumeRestored(): List<Deferred<*>> = getAll().filter { it.isRestoredWaiting }.map { mutation ->
+        // Undispatched: the restored mutation leaves its paused state inside this call, like a live one.
+        client.scope.async(start = CoroutineStart.UNDISPATCHED) { mutation.resume() }
     }
 
     /** B42: true when [mutation] has no scope, or is the first pending mutation of its scope. */

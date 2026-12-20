@@ -41,6 +41,9 @@ public class QueryObserver<T : Any, R>(
     private var staleJob: Job? = null
     private var optionsChanged = false
 
+    /** W5-05: subscribed while the client restored its cache; the mount rule runs when restoring ends. */
+    private var mountAfterRestore = false
+
     /** Data and error update counts of [query] when this observer attached to it (W2-11 `isFetchedAfterMount`). */
     private var mountCounts: Pair<Int, Int> = countsOf(query)
 
@@ -110,7 +113,7 @@ public class QueryObserver<T : Any, R>(
             query to resolved
         }
         q.addObserver(this, opts)
-        if (shouldFetchOnMount(q, opts)) q.fetch(opts)
+        mountFetch(q, opts)
         updateInterval()
         recompute()
     }
@@ -150,7 +153,7 @@ public class QueryObserver<T : Any, R>(
             if (newQuery !== prevQuery) {
                 prevQuery.removeObserver(this)
                 newQuery.addObserver(this, newResolved)
-                if (shouldFetchOnMount(newQuery, newResolved)) newQuery.fetch(newResolved)
+                mountFetch(newQuery, newResolved)
             } else {
                 val becameEnabled = !prevResolved.isEnabled(newQuery) && newResolved.isEnabled(newQuery)
                 val stale = isStaleByTime(newQuery.state.value, newResolved.staleTimeFor(newQuery), client.clock.now())
@@ -196,7 +199,8 @@ public class QueryObserver<T : Any, R>(
         val opts = client.resolve(options)
         val q = client.buildQuery(opts)
         return synchronized(lock) {
-            val optimistic = !subscribed && shouldFetchOnMount(q, opts)
+            // W5-05: while the cache is restored nothing fetches, so the first frame shows `idle`.
+            val optimistic = !subscribed && !client.isRestoring.value && shouldFetchOnMount(q, opts)
             val r = computeResultFor(q, opts, optimistic)
             if (q === query) current = r
             r
@@ -245,6 +249,25 @@ public class QueryObserver<T : Any, R>(
         synchronized(lock) { query to resolved }.let { (q, opts) -> q.fetch(opts, cancelRefetch, direction) }
 
     // ---- triggers ----
+
+    /** The mount rule (B09), held back while the client restores its cache (W5-05). */
+    private fun mountFetch(q: Query<T>, opts: ResolvedQueryOptions<T>) {
+        if (client.isRestoring.value) {
+            synchronized(lock) { mountAfterRestore = true }
+            return
+        }
+        if (shouldFetchOnMount(q, opts)) q.fetch(opts)
+    }
+
+    /** W5-05: restoring ended; an observer that subscribed meanwhile applies the mount rule to the restored data. */
+    internal fun onRestored() {
+        val (q, opts) = synchronized(lock) {
+            if (!subscribed || !mountAfterRestore) return
+            mountAfterRestore = false
+            query to resolved
+        }
+        mountFetch(q, opts)
+    }
 
     /** TanStack `shouldFetchOnMount`: load when empty (unless an error and `retryOnMount = false`), else the mount rule. */
     private fun shouldFetchOnMount(q: Query<T>, opts: ResolvedQueryOptions<T>): Boolean {
@@ -316,7 +339,7 @@ public class QueryObserver<T : Any, R>(
         }
         if (isSubscribed) {
             fresh.addObserver(this, opts)
-            if (shouldFetchOnMount(fresh, opts)) fresh.fetch(opts) // D03: apply the mount rule
+            mountFetch(fresh, opts) // D03: apply the mount rule
         }
         recompute()
     }

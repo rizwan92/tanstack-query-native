@@ -242,6 +242,8 @@ public data class QueryDefaults(
     val meta: QueryMeta? = null,
     /** Which result changes notify observers (W3-14). Default [NotifyOnChangeProps.All]. */
     val notifyOnChangeProps: NotifyOnChangeProps? = null,
+    /** Wraps the query function to read from or write to storage (W5-04); `networkMode` then defaults to `offlineFirst`. */
+    val persister: QueryPersister<Any>? = null,
 ) {
     init {
         requireNonNegative(gcTime, "gcTime")
@@ -278,6 +280,7 @@ public data class QueryDefaults(
             queryKeyHashFn = other.queryKeyHashFn ?: queryKeyHashFn,
             meta = other.meta ?: meta,
             notifyOnChangeProps = other.notifyOnChangeProps ?: notifyOnChangeProps,
+            persister = other.persister ?: persister,
         )
     }
 
@@ -300,7 +303,7 @@ public data class QueryDefaults(
             refetchInterval = m.refetchInterval,
             refetchIntervalFn = m.refetchIntervalFn,
             refetchIntervalInBackground = m.refetchIntervalInBackground,
-            networkMode = m.networkMode,
+            networkMode = m.networkMode ?: if (m.persister != null) NetworkMode.OfflineFirst else null, // W5-04
             cancelOnUnsubscribe = m.cancelOnUnsubscribe,
             throwOnError = m.throwOnError,
             throwOnErrorFn = m.throwOnErrorFn,
@@ -309,6 +312,7 @@ public data class QueryDefaults(
             queryKeyHashFn = m.queryKeyHashFn,
             meta = m.meta,
             notifyOnChangeProps = m.notifyOnChangeProps,
+            persister = m.persister as QueryPersister<T>?,
         )
     }
 }
@@ -319,6 +323,10 @@ public data class DefaultOptions(
     val queries: QueryDefaults = QueryDefaults(),
     /** Defaults for every mutation. */
     val mutations: MutationDefaults = MutationDefaults(),
+    /** Defaults for every [dehydrate] call of this client (W5-01); the call's own options win. */
+    val dehydrate: DehydrateOptions = DehydrateOptions(),
+    /** Defaults for every [hydrate] call into this client (W5-02); the call's own options win. */
+    val hydrate: HydrateOptions = HydrateOptions(),
 )
 
 /**
@@ -391,6 +399,8 @@ public data class QueryOptions<T : Any>(
     val notifyOnChangeProps: NotifyOnChangeProps? = null,
     /** The cache id to use instead of hashing the key (TanStack `queryHash`, W3-01). */
     val queryHash: String? = null,
+    /** Wraps [queryFn] to read from or write to storage (W5-04); `networkMode` then defaults to `offlineFirst`. */
+    val persister: QueryPersister<T>? = null,
     /** Fetches the data; may come from [QueryClient.setQueryDefaults] instead. [skipToken] disables the query. */
     val queryFn: (suspend (QueryFunctionContext) -> T)? = null,
 ) : QueriesItem {
@@ -424,6 +434,7 @@ public data class QueryOptions<T : Any>(
         queryKeyHashFn = queryKeyHashFn,
         meta = meta,
         notifyOnChangeProps = notifyOnChangeProps,
+        persister = persister as QueryPersister<Any>?,
     )
 }
 
@@ -459,7 +470,17 @@ internal class ResolvedQueryOptions<T : Any>(
     private val structuralSharingFn: ((T?, T) -> T)?,
     val meta: QueryMeta?,
     val notifyOnChangeProps: NotifyOnChangeProps,
+    /** W5-04: wraps [queryFn]; null = call it directly. */
+    val persister: QueryPersister<T>? = null,
+    /** W5-02: built by an infinite query (its query function loads pages). */
+    val isInfinite: Boolean = false,
 ) {
+    /** Runs the query function, through the [persister] when there is one (W5-04). */
+    suspend fun runQueryFn(context: QueryFunctionContext, query: Query<T>): T {
+        val wrap = persister ?: return queryFn(context)
+        return wrap(queryFn, context, query)
+    }
+
     /** W3-14: `error` changes always notify when `throwOnError` is set (a value or a function). */
     val throwOnErrorSet: Boolean get() = throwOnError || throwOnErrorFn != null
 
@@ -522,7 +543,8 @@ internal class ResolvedQueryOptions<T : Any>(
                 refetchInterval = merged.refetchInterval,
                 refetchIntervalFn = merged.refetchIntervalFn as ((Query<T>) -> Duration?)?,
                 refetchIntervalInBackground = merged.refetchIntervalInBackground ?: false,
-                networkMode = merged.networkMode ?: NetworkMode.Online,
+                // W5-04: a persister makes offlineFirst the default, so stored data is read even offline.
+                networkMode = merged.networkMode ?: if (merged.persister != null) NetworkMode.OfflineFirst else NetworkMode.Online,
                 cancelOnUnsubscribe = merged.cancelOnUnsubscribe ?: false,
                 initialData = options.initialData,
                 initialDataFn = options.initialDataFn,
@@ -535,6 +557,8 @@ internal class ResolvedQueryOptions<T : Any>(
                 structuralSharingFn = merged.structuralSharingFn as ((T?, T) -> T)?,
                 meta = merged.meta,
                 notifyOnChangeProps = merged.notifyOnChangeProps ?: NotifyOnChangeProps.All,
+                persister = merged.persister as QueryPersister<T>?,
+                isInfinite = given is InfinitePagesFn<*>,
             )
         }
     }
