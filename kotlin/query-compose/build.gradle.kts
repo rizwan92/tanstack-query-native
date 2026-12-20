@@ -2,10 +2,9 @@
 plugins {
     alias(libs.plugins.android.library)
     alias(libs.plugins.kotlin.compose)
-    `maven-publish`
+    alias(libs.plugins.maven.publish)
 }
 
-group = "io.github.tanstackquerynative"
 
 android {
     namespace = "querynative.compose"
@@ -24,11 +23,6 @@ android {
     }
     testOptions {
         unitTests.isIncludeAndroidResources = true
-    }
-    publishing {
-        singleVariant("release") {
-            withSourcesJar()
-        }
     }
 }
 
@@ -55,13 +49,3 @@ dependencies {
     debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
 
-afterEvaluate {
-    publishing {
-        publications {
-            create<MavenPublication>("release") {
-                artifactId = "query-compose"
-                from(components["release"])
-            }
-        }
-    }
-}

@@ -437,6 +437,28 @@ needed it is ported.
 - W7-11 **`createQueryPersister`** (fine-grained persister): stores each query separately in a storage the
   app gives (`getItem`, `setItem`, `removeItem`), restores it before the query function runs.
 
+### 17.1 API parity between Kotlin and Swift (backlog, found writing docs/)
+
+Same concept, different shape. Each item: pick one shape (usually the one closer to TanStack), change the other
+platform, note it in CHANGELOG.
+
+- P-01 `RefetchMode` (Kotlin) vs `RefetchTrigger` (Swift): one name.
+- P-02 Kotlin `option` + `optionFn` pairs vs Swift `QueryOptionValue`: one value-or-function type on Kotlin too.
+- P-03 `JsonDehydratedStateCodec` vs `JSONDehydratedStateCodec`: one name; Swift drops unregistered queries silently, Kotlin has no registry.
+- P-04 `streamedQuery` parameter order differs.
+- P-05 `setMutationDefaults` takes `MutationOptions` (Kotlin) vs `MutationDefaults` (Swift).
+- P-06 `QueryPersister` gets `(queryFn, context, query)` on Kotlin, `(queryFn, context)` on Swift.
+- P-07 `cancelQueries` is plain on Kotlin, `async` on Swift.
+- P-08 `throwOnError` parameter (Kotlin) vs `throws` overloads (Swift) on invalidate/refetch/reset.
+- P-09 `persistQueryClientRestore`: Swift swallows read errors, Kotlin rethrows; Swift persisters throw, Kotlin's don't.
+- P-10 Key shorthands: Swift has them on five bulk methods and `setQueryData(key, value)`; Kotlin on two.
+- P-11 `fetchInfiniteQuery(pages:)` argument (Swift) vs `InfiniteQueryOptions.pages` (Kotlin).
+- P-12 Swift `InfiniteQueryOptions` lacks `throwOnError`, `structuralSharing`, `queryKeyHashFn`.
+- P-13 Compose `rememberQueries` returns `QueryResult<Any?>`; SwiftUI `@Queries` is typed.
+- P-14 Kotlin has no public test clock (Swift has `ManualQueryClock`): publish one.
+- P-15 SwiftUI `@Query`/`@Mutation` may clash with SwiftData's `@Query` in one file: check, document the module-qualified form.
+- P-16 SwiftUI `@Query` built in `init` needs the full wrapper type (`@Query<Raw, Data>`): consider an init that infers it.
+
 ## 18. Out of scope
 
 React-only features with no native meaning: Suspense, server rendering and streaming of pending

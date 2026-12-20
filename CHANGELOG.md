@@ -3,6 +3,18 @@
 Versions follow [Semantic Versioning](https://semver.org). Until 1.0 every release is `0.x` and may change the API.
 Kotlin artifacts and the Swift package share one version; each release is a git tag `v<version>`.
 
+## 0.1.0-alpha03
+
+First release shipped by the release pipeline.
+
+- **CI:** every push and pull request runs the Kotlin tests (Linux) and the Swift tests (macOS).
+- **Releases:** a push to `main` with a new version in `kotlin/gradle.properties` (and its section here) tests,
+  publishes `query-core` and `query-compose` to Maven Central, tags `v<version>` for Swift Package Manager and
+  creates the GitHub Release.
+- **Kotlin coordinates:** `io.github.rizwan92.querynative:query-core` and `:query-compose` (Maven Central, no token).
+- **Docs:** install steps in the README; guides in `docs/`.
+- Maven POMs carry the name, description, MIT licence, developer and source links; sources and javadoc jars.
+
 ## 0.1.0-alpha02
 
 Found while moving the first app (Atra) onto the library.

@@ -1,0 +1,83 @@
+# Ships a release when main has a version that has no tag yet.
+# To release: bump `version` in kotlin/gradle.properties and add a matching "## <version>" section to CHANGELOG.md
+# in the same push. This workflow then runs the tests, publishes query-core and query-compose to Maven Central,
+# tags the commit v<version> (Swift Package Manager installs from that tag) and creates the GitHub Release.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: Find version
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.read.outputs.version }}
+      release: ${{ steps.read.outputs.release }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - id: read
+        run: .github/scripts/release-version.sh
+
+  test:
+    name: Tests
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    uses: ./.github/workflows/ci.yml
+
+  publish:
+    name: Publish v${{ needs.version.outputs.version }}
+    needs: [version, test]
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # tag and GitHub Release
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-java@v5
+        with:
+          distribution: temurin
+          java-version: 17
+      - uses: gradle/actions/setup-gradle@v5
+      - name: Check Maven Central secrets
+        env:
+          USERNAME: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          PASSWORD: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          if [ -z "$USERNAME" ] || [ -z "$PASSWORD" ] || [ -z "$KEY" ]; then
+            echo "::error::Maven Central secrets are missing. See docs/releasing.md (one-time setup)."; exit 1
+          fi
+      - name: Publish to Maven Central
+        working-directory: kotlin
+        env:
+          ORG_GRADLE_PROJECT_mavenCentralUsername: ${{ secrets.MAVEN_CENTRAL_USERNAME }}
+          ORG_GRADLE_PROJECT_mavenCentralPassword: ${{ secrets.MAVEN_CENTRAL_PASSWORD }}
+          ORG_GRADLE_PROJECT_signingInMemoryKey: ${{ secrets.SIGNING_KEY }}
+          ORG_GRADLE_PROJECT_signingInMemoryKeyPassword: ${{ secrets.SIGNING_KEY_PASSWORD }}
+        # Uploads, waits for Central to validate, then releases (automaticRelease = true in build.gradle.kts).
+        run: ./gradlew publishToMavenCentral --no-configuration-cache --stacktrace
+      - name: Release notes
+        run: .github/scripts/release-notes.sh "$VERSION" > release-notes.md
+      - name: Tag and GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          prerelease=""
+          case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
+          gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" \
+            --notes-file release-notes.md $prerelease \
+            kotlin/query-core/build/libs/*.jar kotlin/query-compose/build/outputs/aar/*-release.aar

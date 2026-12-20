@@ -6,6 +6,7 @@ composeBom = "2026.02.01"
 lifecycle = "2.11.1"
 robolectric = "4.18.1"
 junit4 = "4.13.2"
+mavenPublish = "0.37.0"
 
 [libraries]
 kotlinx-coroutines-core = { group = "org.jetbrains.kotlinx", name = "kotlinx-coroutines-core", version.ref = "coroutines" }
@@ -25,3 +26,4 @@ junit4 = { group = "junit", name = "junit", version.ref = "junit4" }
 kotlin-jvm = { id = "org.jetbrains.kotlin.jvm", version.ref = "kotlin" }
 android-library = { id = "com.android.library", version.ref = "agp" }
 kotlin-compose = { id = "org.jetbrains.kotlin.plugin.compose", version.ref = "kotlin" }
+maven-publish = { id = "com.vanniktech.maven.publish", version.ref = "mavenPublish" }

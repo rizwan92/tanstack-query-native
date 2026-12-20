@@ -2,10 +2,9 @@
 plugins {
     alias(libs.plugins.kotlin.jvm)
     `java-library`
-    `maven-publish`
+    alias(libs.plugins.maven.publish)
 }
 
-group = "io.github.tanstackquerynative"
 
 kotlin {
     explicitApi()
@@ -19,7 +18,6 @@ kotlin {
 
 java {
     targetCompatibility = JavaVersion.VERSION_11
-    withSourcesJar()
 }
 
 dependencies {
@@ -32,11 +30,3 @@ tasks.test {
     useJUnitPlatform()
 }
 
-publishing {
-    publications {
-        create<MavenPublication>("maven") {
-            artifactId = "query-core"
-            from(components["java"])
-        }
-    }
-}
