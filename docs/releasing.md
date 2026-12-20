@@ -61,7 +61,7 @@ GitHub → the repo → **Settings → Secrets and variables → Actions → New
 | `MAVEN_CENTRAL_USERNAME` | User token username (step 1) |
 | `MAVEN_CENTRAL_PASSWORD` | User token password (step 1) |
 | `SIGNING_KEY` | The whole content of `signing-key.asc` |
-| `SIGNING_KEY_PASSWORD` | The key's password (step 2) |
+| `SIGNING_KEY_PASSWORD` | The key's password (step 2). Leave it out if the key has no password. |
 
 Or from the terminal, in the repo folder:
 
