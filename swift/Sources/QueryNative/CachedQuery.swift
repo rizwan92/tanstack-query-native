@@ -450,6 +450,19 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         setState(s, .setState)
     }
 
+    /// W6-03: a `reset` stream refetch puts the data back to `initialData` (or none, `pending`) while the
+    /// fetch keeps running; the error is cleared.
+    func resetDataForStream() {
+        let initial = Self.initialState(options: options, now: clock.now())
+        dataGeneration += 1
+        var s = state
+        s.data = initial.data
+        s.dataUpdatedAt = initial.dataUpdatedAt
+        s.status = initial.status
+        s.error = nil
+        setState(s, .setState)
+    }
+
     func invalidate() {
         guard !state.isInvalidated else { return }
         var s = state
