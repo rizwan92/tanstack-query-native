@@ -34,7 +34,8 @@ public fun <TChunk> streamedQuery(
 
 /**
  * W6-02: like [streamedQuery], but the data is `reducer(acc, chunk)` folded from [initialValue] (the first chunk of
- * a fetch is reduced onto the cached data, or onto [initialValue] when there is none).
+ * a fetch is reduced onto the cached data, or onto [initialValue] when there is none). The reducer runs under the
+ * query's lock so each chunk's read and write are atomic: keep it fast and do not write to the same query from it.
  *
  * ```
  * QueryOptions(queryKeyOf("total"), queryFn = streamedQuery(initialValue = 0, reducer = { sum, n: Int -> sum + n }) { numbers() })
@@ -94,15 +95,21 @@ private class StreamRun<TChunk, TData : Any>(
         )
     }
 
-    /** Folds [chunk] onto the cached data and writes it, as `setQueryData` does; returns the new data. */
+    /**
+     * Folds [chunk] onto the cached data and writes it, as `setQueryData` does; returns the new data. The read, the
+     * reducer and the write are one step under the query lock, so a `setQueryData` from another thread lands either
+     * before (and the chunk is reduced onto it) or after, never in between and lost. The reducer should be fast.
+     */
     private suspend fun write(chunk: TChunk): TData {
         currentCoroutineContext().ensureActive()
-        val next = reducer(query.state.value.data ?: initialValue, chunk)
         val now = context.client.clock.now()
+        var next: TData? = null
         ensureCurrent(
             query.updateIfCurrent(scratch, QueryAction.Success) {
+                val reduced = reducer(it.data ?: initialValue, chunk)
+                next = reduced
                 it.copy(
-                    data = next,
+                    data = reduced,
                     dataUpdatedAt = now,
                     dataUpdateCount = it.dataUpdateCount + 1,
                     error = null,
@@ -111,7 +118,7 @@ private class StreamRun<TChunk, TData : Any>(
                 )
             },
         )
-        return next
+        return checkNotNull(next)
     }
 
     /** W6-04: a cancelled or replaced fetch stops collecting its stream. */

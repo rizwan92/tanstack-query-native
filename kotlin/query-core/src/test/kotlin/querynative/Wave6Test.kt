@@ -9,6 +9,9 @@ import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.onCompletion
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import kotlin.concurrent.thread
 import kotlin.coroutines.cancellation.CancellationException
 import kotlin.test.Test
 import kotlin.test.assertEquals
@@ -147,5 +150,43 @@ class Wave6Test {
         advance(100)
         assertEquals(listOf(0, 1, 2), client.queryData(k2))
         assertTrue(staying.single() == null) // ended normally
+    }
+
+    @Test
+    fun W6_02_reducerReadAndWriteAreAtomicAgainstSetQueryDataFromAnotherThread() = runTest {
+        val client = testClient()
+        val setterStarted = CountDownLatch(1)
+        var setter: Thread? = null
+        val reducer = { acc: List<Int>, chunk: Int ->
+            if (chunk == 0) {
+                // Another thread writes while this chunk is being reduced. Before the fix it landed between the
+                // reducer's read and the chunk's write, and the chunk's write then overwrote it.
+                setter = thread {
+                    setterStarted.countDown()
+                    client.setQueryData<List<Int>>(key) { listOf(500) }
+                }
+                setterStarted.await(1, TimeUnit.SECONDS)
+                Thread.sleep(100)
+            }
+            acc + chunk
+        }
+        val observer = QueryObserver(
+            client,
+            QueryOptions(
+                key,
+                queryFn = streamedQuery(initialValue = emptyList(), reducer = reducer) {
+                    flow {
+                        emit(0)
+                        setter!!.join()
+                        emit(1)
+                    }
+                },
+            ),
+        )
+        observer.subscribe()
+        runCurrent()
+        // The other thread's write waited for the chunk write, then won; the next chunk is reduced onto it.
+        assertEquals(listOf(500, 1), client.queryData(key))
+        observer.unsubscribe()
     }
 }
