@@ -311,7 +311,51 @@ platforms, and every TanStack row that needed it is ported (`TQ_<file>_<row>_…
   is rejected at the call (Kotlin `IllegalArgumentException`, Swift `preconditionFailure`).
 - W2-16 **`refetchIntervalInBackground`** (default false): true keeps polling while unfocused (D06 otherwise).
 
-## 13. Not in v0.1 (planned)
+## 13. Wave 3: cache API (TanStack parity)
+
+Same rules as §12: names match on both platforms, each item has a `W3_xx` test, every TanStack row that
+needed it is ported.
+
+- W3-01 **Public `QueryCache`** (`client.queryCache`): `find(filters)` (first exact-or-matching query),
+  `findAll(filters)`, `getAll()`, `build(options)` (get or create), `remove(query)`, `clear()`.
+- W3-02 **Query cache events.** `queryCache.subscribe(listener)` returns an unsubscribe handle. Events:
+  `added`, `removed`, `updated(action)`, `observerAdded`, `observerRemoved`, `observerResultsUpdated`,
+  `observerOptionsUpdated`; each carries the query.
+- W3-03 **Query cache callbacks** given at client creation: `onSuccess(data, query)`, `onError(error, query)`,
+  `onSettled(data, error, query)`; they run once per fetch outcome, before observers are notified.
+- W3-04 **Public `MutationCache`** (`client.mutationCache`): `find`, `findAll`, `getAll`, `build`, `remove`,
+  `clear`, `subscribe(listener)` with events `added`, `removed`, `updated(action)`, `observerAdded`,
+  `observerRemoved`, `observerOptionsUpdated`.
+- W3-05 **Mutation cache callbacks** `onMutate(variables, mutation)`, `onSuccess`, `onError`, `onSettled`
+  (each also gets the mutation). They are awaited and run before the matching option hook.
+- W3-06 **Mutation `gcTime`** (default 5 min). A finished mutation stays in the mutation cache until
+  `gcTime` after its last observer leaves (or after it settles with none). `isMutating` counts pending
+  mutations only. `mutationState(filters, select)` returns and `watchMutationState` observes the states
+  of matching mutations (TanStack `useMutationState`).
+- W3-07 **`getQueriesData(filters)`** returns `[(key, data)]` of matching queries;
+  **`setQueriesData(filters, updater)`** updates each matching query and returns the pairs. Neither creates queries.
+- W3-08 **Defaults getters:** `getQueryDefaults(key)`, `getMutationDefaults(key)` (merged over every
+  matching registration, D18 matching), `defaultQueryOptions(options)` (client + key defaults + options).
+- W3-09 **`cancelQueries(filters, revert = true)`:** `revert = false` keeps the state as it is at cancel
+  time; the query ends `idle`. (D30: no `CancelledError` left in the state either way.)
+- W3-10 **Infinite imperative calls:** `fetchInfiniteQuery`, `prefetchInfiniteQuery`,
+  `ensureInfiniteQueryData`, with `pages = N` (load up to N pages with `getNextPageParam`, stop early
+  when it returns null/nil). `ensureQueryData` / `ensureInfiniteQueryData` take `revalidateIfStale`:
+  return cached data now and refetch stale data in the background.
+- W3-11 **Manager event sources.** `focusManager` / `onlineManager` get `setEventListener(setup)`:
+  `setup(setValue)` runs when the first listener subscribes and returns a cleanup that runs when the last
+  one leaves; replacing the setup runs the previous cleanup. A shared `Subscribable` base exposes
+  `hasListeners`, `onSubscribe`, `onUnsubscribe`.
+- W3-12 **Notification batching.** `notifyManager.batch { }` delivers every notification raised inside
+  the block once, after it (also when the block throws); `batchCalls(fn)` wraps a callback; the scheduler
+  and the notify function are replaceable (tests, main-thread delivery).
+- W3-13 **Optimistic results:** `observer.getOptimisticResult(options)` computes the result for new options
+  without subscribing (first frame of a screen); `observer.fetchOptimistic(options)` fetches and returns it.
+- W3-14 **`notifyOnChangeProps`**: a list of result property names, `all`, or a function returning one.
+  The observer notifies only when one of those properties changed. Swift: applies to listeners and
+  `watch` streams; SwiftUI already redraws only for properties a view reads (Observation).
+
+## 14. Not in v0.1 (planned)
 
 Persistence (`dehydrate`/`hydrate`, persisted paused mutations), `useQueries`/combine, suspense-style
 APIs, devtools, query cancellation on unsubscribe (opt-in), structural sharing of partial objects.
