@@ -358,7 +358,54 @@ needed it is ported.
   The observer notifies only when one of those properties changed. Swift: applies to listeners and
   `watch` streams; SwiftUI already redraws only for properties a view reads (Observation).
 
-## 14. Not in v0.1 (planned)
+## 14. Wave 4: many queries (`useQueries`)
+
+- W4-01 **`QueriesObserver(client, queries, combine?)`**: one observer over a list of query options.
+  Its result is the list of `QueryResult`s in the given order. `setQueries(list)` adds, removes and
+  reorders; observers of removed entries unsubscribe; equal keys in one list share one query.
+- W4-02 **`combine(results) -> R`** derives one value from the list. It re-runs only when a result or the
+  combine function changed; otherwise the same value is returned (memoised).
+- W4-03 **Observation:** `client.watchQueries(queries, combine)` (Kotlin `Flow`, Swift `QueryStream`).
+  Adapters: Compose `rememberQueries(...)`, SwiftUI `@Queries(...)`.
+- W4-04 Each entry keeps every single-query rule (mount, staleness, placeholder, select, notifyOnChangeProps).
+
+## 15. Wave 5: persistence
+
+- W5-01 **`dehydrate(client, options)`** returns a `DehydratedState` with queries (key, hash, state, meta,
+  and whether it is an infinite query) and mutations (key, state, meta, scope). Defaults: only
+  `success` queries and only paused mutations. Options: `shouldDehydrateQuery(query)`,
+  `shouldDehydrateMutation(mutation)`, `serializeData(data)`.
+- W5-02 **`hydrate(client, state, options)`** puts the queries and mutations into the cache. An existing
+  query keeps its data when it is newer (`dataUpdatedAt`). Hydrated queries are `idle` (a running fetch is
+  not restored). Options: `defaultOptions` (queries, mutations), `deserializeData(data)`.
+  An infinite query stays infinite, so a refetch reloads all its pages.
+- W5-03 **Hydrated paused mutations** run with `resumePausedMutations()`, using the mutation function from
+  `setMutationDefaults` for their key.
+- W5-04 **`persister` option:** wraps the query function (to read from or write to storage); when set,
+  `networkMode` defaults to `offlineFirst`.
+- W5-05 **`isRestoring`:** while the client restores a persisted cache, observers do not fetch; they fetch
+  by the normal rules when restoring ends.
+- W5-06 **Persist client:** `persistQueryClient(client, persister, maxAge = 24 h, buster = "")` restores
+  on start (discarding a snapshot older than `maxAge` or with another `buster`), then saves after cache
+  changes (throttled, 1 s). `Persister` is an interface: `persist(snapshot)`, `restore()`, `remove()`.
+  Built in: an in-memory persister and a file persister. Data is turned to and from text by a
+  `DehydratedStateCodec` the app gives (the library does not know the app's data types).
+- W5-07 **N/A on native:** promises of pending queries (`initialPromise`, streaming dehydrate of pending
+  queries, error redaction of those promises).
+
+## 16. Wave 6: streamed queries
+
+- W6-01 **`streamedQuery(streamFn, refetchMode = reset, reducer?, initialValue?)`** builds a query function
+  from a stream (Kotlin `Flow`, Swift `AsyncSequence`). The data is written after every chunk; the query
+  stays `fetching` until the stream ends; an error in the stream is the query error.
+- W6-02 **Default data:** a list of chunks. With `reducer(acc, chunk)` and `initialValue`, the data is the
+  reduced value.
+- W6-03 **`refetchMode`:** `reset` clears data and starts as pending; `append` keeps data and adds new
+  chunks; `replace` keeps showing old data and swaps it for the new result when the stream ends.
+- W6-04 **Cancel** stops collecting the stream; the data collected so far stays. With
+  `cancelOnUnsubscribe` (D20) leaving the screen stops the stream.
+
+## 17. Not in v0.1 (planned)
 
 Persistence (`dehydrate`/`hydrate`, persisted paused mutations), `useQueries`/combine, suspense-style
 APIs, devtools, query cancellation on unsubscribe (opt-in), structural sharing of partial objects.
