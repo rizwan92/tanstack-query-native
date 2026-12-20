@@ -608,7 +608,8 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
         let clock = self.clock
         gcTask = Task { [weak self] in
             do { try await clock.sleepHousekeeping(milliseconds: ms) } catch { return }
-            guard let self else { return }
+            // cancel() can't stop a timer that already woke; a newer timer owns gcTask then.
+            guard let self, !Task.isCancelled else { return }
             self.gcTask = nil
             guard self.observers.isEmpty, self.state.status != .pending else { return }
             self.cache?.remove(self)

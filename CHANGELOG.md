@@ -14,6 +14,9 @@ First release shipped by the release pipeline.
 - **Kotlin coordinates:** `io.github.rizwan92.querynative:query-core` and `:query-compose` (Maven Central, no token).
 - **Docs:** install steps in the README; guides in `docs/`.
 - Maven POMs carry the name, description, MIT licence, developer and source links; sources and javadoc jars.
+- **Swift fix:** a garbage-collection, stale or polling timer that had already woken up kept running after it was
+  replaced, so a mutation could be removed as soon as it finished instead of `gcTime` later. Each timer now checks
+  that it was not cancelled before it acts.
 
 ## 0.1.0-alpha02
 

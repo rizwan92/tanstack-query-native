@@ -273,7 +273,8 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
         intervalTask = Task { [weak self] in
             while !Task.isCancelled {
                 do { try await clock.sleep(milliseconds: ms) } catch { return }
-                guard let self else { return }
+                // cancel() can't stop a loop that already woke; a newer interval may have replaced it.
+                guard let self, !Task.isCancelled else { return }
                 if !self.client.isRestoring,
                    self.client.focusManager.isFocused || self.resolved.refetchIntervalInBackground {
                     self.query.fetch(options: self.resolved)
@@ -291,7 +292,8 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
         let clock = client.clock
         staleTask = Task { [weak self] in
             do { try await clock.sleepHousekeeping(milliseconds: ms + 1) } catch { return }
-            guard let self else { return }
+            // cancel() can't stop a timer that already woke; a newer timer owns staleTask then.
+            guard let self, !Task.isCancelled else { return }
             self.staleTask = nil
             self.updateResult()
         }

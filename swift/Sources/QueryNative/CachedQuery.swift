@@ -538,7 +538,9 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         let clock = self.clock
         gcTask = Task { [weak self] in
             do { try await clock.sleepHousekeeping(milliseconds: ms) } catch { return }
-            self?.optionalRemove()
+            // cancel() can't stop a timer that already woke; a newer timer owns gcTask then.
+            guard let self, !Task.isCancelled else { return }
+            self.optionalRemove()
         }
     }
 
