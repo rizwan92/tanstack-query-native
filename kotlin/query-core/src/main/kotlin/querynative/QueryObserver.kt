@@ -22,7 +22,8 @@ public class QueryObserver<T : Any, R>(
     private var options: QueryOptions<T> = options
     private var select: (T) -> R = select
     private var resolved: ResolvedQueryOptions<T> = client.resolve(options)
-    private var query: Query<T> = client.buildQuery(resolved)
+    // Like TanStack, an observer's options reach its query at once (e.g. initialData, D11), subscribed or not.
+    private var query: Query<T> = client.buildQuery(resolved).also { it.updateOptions(resolved) }
     private var subscribed = false
     private var lastDefinedData: T? = null
     private var intervalJob: Job? = null
@@ -40,12 +41,16 @@ public class QueryObserver<T : Any, R>(
     internal val staleTime: Duration get() = resolved.staleTime
     internal val currentQuery: Query<T> get() = synchronized(lock) { query }
     internal val currentOptions: ResolvedQueryOptions<T> get() = synchronized(lock) { resolved }
+    internal val hasTimers: Boolean get() = synchronized(lock) { intervalJob != null || staleJob != null }
 
     /** Starts observing: the query becomes active and the mount rule applies (B09). */
     public fun subscribe() {
+        // The query may have been removed while unsubscribed: attach to the cached one for this key.
+        val cached = client.buildQuery(synchronized(lock) { resolved })
         val (q, opts) = synchronized(lock) {
             if (subscribed) return
             subscribed = true
+            if (cached.queryKey == resolved.queryKey) query = cached
             query to resolved
         }
         q.addObserver(this, opts)
@@ -80,13 +85,13 @@ public class QueryObserver<T : Any, R>(
             query = newQuery
             previous
         }
+        newQuery.updateOptions(newResolved)
         if (isSubscribed) {
             if (newQuery !== prevQuery) {
                 prevQuery.removeObserver(this)
                 newQuery.addObserver(this, newResolved)
                 if (shouldFetchOnMount(newQuery, newResolved)) newQuery.fetch(newResolved)
             } else {
-                newQuery.updateOptions(newResolved)
                 val becameEnabled = !prevResolved.enabled && newResolved.enabled
                 if (becameEnabled && isStaleByTime(newQuery.state.value, newResolved.staleTime, client.clock.now())) {
                     newQuery.fetch(newResolved)
@@ -107,6 +112,7 @@ public class QueryObserver<T : Any, R>(
     public suspend fun refetchAsync(): QueryResult<R> {
         val (q, opts) = synchronized(lock) { query to resolved }
         q.fetch(opts, cancelRefetch = true).join()
+        recompute() // also when not subscribed, the returned result is up to date
         return result.value
     }
 
@@ -156,6 +162,8 @@ public class QueryObserver<T : Any, R>(
 
     internal fun onQueryUpdate() = recompute()
 
+    internal fun refresh() = recompute()
+
     internal fun onQueryRemoved(removed: Query<T>) {
         val (fresh, opts, isSubscribed) = synchronized(lock) {
             if (query !== removed) return
@@ -183,7 +191,8 @@ public class QueryObserver<T : Any, R>(
         staleJob = null
         val s = query.state.value
         val staleTime = resolved.staleTime
-        if (!subscribed || s.data == null || s.isInvalidated || staleTime.isInfinite()) return
+        // D27: a disabled observer is never stale, so it needs no stale timer.
+        if (!subscribed || !resolved.enabled || s.data == null || s.isInvalidated || staleTime.isInfinite()) return
         val wait = s.dataUpdatedAt + staleTime.inWholeMilliseconds - client.clock.now()
         if (wait <= 0) return
         staleJob = client.scope.launch {
@@ -217,7 +226,7 @@ public class QueryObserver<T : Any, R>(
             failureCount = s.failureCount,
             failureReason = s.failureReason,
             isPlaceholderData = isPlaceholder,
-            isStale = isStaleByTime(s, resolved.staleTime, client.clock.now()),
+            isStale = resolved.enabled && isStaleByTime(s, resolved.staleTime, client.clock.now()), // D27
             isFetched = s.dataUpdateCount > 0 || s.errorUpdateCount > 0,
         ).also { it.owner = this }
     }

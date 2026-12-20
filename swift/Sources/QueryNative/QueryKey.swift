@@ -61,6 +61,24 @@ extension QueryKeyPart: ExpressibleByDictionaryLiteral {
     }
 }
 
+extension QueryKeyPart {
+    /// True when `filter` is a deep partial match of this part (D18): equal parts match; a filter list
+    /// matches a list that starts with parts matching it; a filter map matches a map holding a matching
+    /// value for every filter entry. Anything else (`null` against a value, a list against a map) does not match.
+    public func partiallyMatches(_ filter: QueryKeyPart) -> Bool {
+        if self == filter { return true }
+        switch (self, filter) {
+        case let (.list(own), .list(wanted)):
+            guard wanted.count <= own.count else { return false }
+            return zip(own, wanted).allSatisfy { $0.partiallyMatches($1) }
+        case let (.map(own), .map(wanted)):
+            return wanted.allSatisfy { key, value in own[key]?.partiallyMatches(value) ?? false }
+        default:
+            return false
+        }
+    }
+}
+
 extension QueryKeyPart: CustomStringConvertible {
     /// A JSON-like rendering of the part.
     public var description: String {
@@ -138,9 +156,11 @@ public struct QueryKey: Hashable, Sendable, ExpressibleByArrayLiteral, CustomStr
         self.parts = elements
     }
 
-    /// True when `prefix` names this key or a key above it (`["a"]` is a prefix of `["a", 1]`).
+    /// True when the filter key `prefix` matches this key (D18, a deep partial match): each filter part
+    /// matches the part at the same position, so `["a"]` matches `["a", 1]`; a map part matches when every
+    /// entry of the filter map matches (`[["b": 1]]` matches `[["a": 0, "b": 1]]`); lists match element by element.
     public func starts(with prefix: QueryKey) -> Bool {
-        parts.starts(with: prefix.parts)
+        QueryKeyPart.list(parts).partiallyMatches(.list(prefix.parts))
     }
 
     /// Returns a new key with `part` appended.

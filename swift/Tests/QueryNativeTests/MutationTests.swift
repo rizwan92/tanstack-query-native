@@ -188,7 +188,10 @@ final class MutationTests: XCTestCase {
         await settle()
         XCTAssertTrue(second.isPaused)
         await env.client.resumePausedMutations()
-        XCTAssertTrue(second.isSuccess, "resumePausedMutations runs them now, even offline")
+        XCTAssertTrue(second.isPaused, "offline, resumePausedMutations leaves them paused (D33)")
+        XCTAssertEqual(counter.value, 1)
+        env.online.setOnline(true)
+        await waitUntil { second.isSuccess }
         XCTAssertEqual(counter.value, 2)
 
         var always = options

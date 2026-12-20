@@ -29,12 +29,14 @@ fun TestScope.testClient(
     defaults: DefaultOptions = DefaultOptions(),
     focus: FocusManager = FocusManager(),
     online: OnlineManager = OnlineManager(),
+    errorHandler: (Throwable) -> Unit = {},
 ): QueryClient = QueryClient(
     defaultOptions = defaults,
     clock = TestClock(testScheduler),
     focusManager = focus,
     onlineManager = online,
     scope = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob(backgroundScope.coroutineContext.job)),
+    errorHandler = errorHandler,
 )
 
 /** Advances virtual time by [ms] and runs everything due at the new time. */

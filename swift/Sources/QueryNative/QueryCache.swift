@@ -17,7 +17,7 @@ public struct QueryFilters: Sendable {
     public var queryKey: QueryKey?
     /// Match only the equal key.
     public var exact: Bool
-    /// Observer state. `nil` = the method's default (`all` for most, `active` for `refetchQueries`).
+    /// Observer state. `nil` = every query.
     public var type: QueryTypeFilter?
     /// Match only stale (`true`) or fresh (`false`) queries.
     public var stale: Bool?

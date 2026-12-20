@@ -33,13 +33,22 @@ public final class QueryClient {
     @ObservationIgnored private var queryDefaults: [(key: QueryKey, defaults: QueryDefaults)] = []
     @ObservationIgnored private var mutationDefaults: [(key: QueryKey, defaults: MutationDefaults)] = []
     @ObservationIgnored private var managerSubscriptions: [QuerySubscription] = []
+    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+
+    /// Receives errors thrown by option hooks on a mutation's error path (`onError`, `onSettled`), which
+    /// never replace the mutation's own error (D21). Default: none (the errors are dropped).
+    public var errorHandler: (@MainActor (any Error) -> Void)? {
+        get { mutationCache.errorHandler }
+        set { mutationCache.errorHandler = newValue }
+    }
 
     /// Creates a client. It starts listening to the focus and online managers at once (see `mount()`).
     public init(
         defaultOptions: DefaultOptions = DefaultOptions(),
         clock: any QueryClock = SystemQueryClock(),
         focusManager: FocusManager? = nil,
-        onlineManager: OnlineManager? = nil
+        onlineManager: OnlineManager? = nil,
+        errorHandler: (@MainActor (any Error) -> Void)? = nil
     ) {
         let online = onlineManager ?? OnlineManager()
         self.defaultOptions = defaultOptions
@@ -48,6 +57,7 @@ public final class QueryClient {
         self.onlineManager = online
         self.queryCache = QueryCache(clock: clock, onlineManager: online)
         self.mutationCache = MutationCache(clock: clock, onlineManager: online)
+        self.mutationCache.errorHandler = errorHandler
         mount()
     }
 
@@ -60,10 +70,21 @@ public final class QueryClient {
             },
             onlineManager.subscribe { [weak self] online in
                 guard online, let self else { return }
-                self.queryCache.onOnline()
-                self.mutationCache.onOnline()
+                self.onReconnect()
             },
         ]
+    }
+
+    /// D26: on reconnect, paused mutations resume first; queries continue and refetch once they settle.
+    private func onReconnect() {
+        let previous = reconnectTask
+        let mutations = mutationCache.resumePausedOnReconnect()
+        reconnectTask = Task { [weak self] in
+            await previous?.value
+            await mutations.value
+            guard let self, self.onlineManager.isOnline else { return }
+            self.queryCache.onOnline()
+        }
     }
 
     /// Stops listening to the focus and online managers.
@@ -141,7 +162,8 @@ public final class QueryClient {
             networkMode: pick(\.networkMode) ?? .online,
             initialData: options.initialData,
             initialDataUpdatedAt: options.initialDataUpdatedAt,
-            placeholderData: options.placeholderData
+            placeholderData: options.placeholderData,
+            cancelOnUnsubscribe: pick(\.cancelOnUnsubscribe) ?? false
         )
     }
 
@@ -257,9 +279,10 @@ public final class QueryClient {
         await invalidateQueries(QueryFilters(queryKey: queryKey, exact: exact), refetchType: refetchType)
     }
 
-    /// Refetches matching queries (active by default) without invalidating them (B28).
+    /// Refetches matching queries without invalidating them (B28). With no `type` it refetches active and
+    /// inactive queries, skipping disabled ones and ones without a query function (D24).
     public func refetchQueries(_ filters: QueryFilters = QueryFilters(), cancelRefetch: Bool = true) async {
-        await refetch(queryCache.findAll(filters, defaultType: .active), cancelRefetch: cancelRefetch)
+        await refetch(queryCache.findAll(filters), cancelRefetch: cancelRefetch)
     }
 
     /// `refetchQueries` for a key prefix (or exact key).
@@ -267,8 +290,13 @@ public final class QueryClient {
         await refetchQueries(QueryFilters(queryKey: queryKey, exact: exact))
     }
 
+    /// Starts the refetches and waits for them, except for paused ones (offline), which return at once.
     private func refetch(_ queries: [any ManagedQuery], cancelRefetch: Bool) async {
-        let tasks = queries.filter { !$0.isDisabled }.map { $0.startRefetch(cancelRefetch: cancelRefetch) }
+        var tasks: [Task<Void, Never>] = []
+        for query in queries where !query.isDisabled {
+            let task = query.startRefetch(cancelRefetch: cancelRefetch)
+            if query.fetchStatus != .paused { tasks.append(task) }
+        }
         for task in tasks { await task.value }
     }
 
@@ -314,8 +342,10 @@ public final class QueryClient {
         mutationCache.findAll(filters).filter { $0.status == .pending }.count
     }
 
-    /// Runs paused mutations now (even offline) and returns when they settle (B43).
+    /// Runs paused mutations now and returns when they settle (B43). Offline it does nothing: they stay
+    /// paused and run on reconnect (D33).
     public func resumePausedMutations() async {
+        guard onlineManager.isOnline else { return }
         await mutationCache.resumePaused()
     }
 

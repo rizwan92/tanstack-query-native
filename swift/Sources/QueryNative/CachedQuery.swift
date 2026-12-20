@@ -42,6 +42,7 @@ protocol QueryObserverHandle: AnyObject {
     var isResultStale: Bool { get }
     var wantsFocusRefetch: Bool { get }
     var wantsReconnectRefetch: Bool { get }
+    var cancelsOnUnsubscribe: Bool { get }
     func queryDidUpdate()
     func queryWasRemoved()
 }
@@ -65,6 +66,10 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
     @ObservationIgnored private var fetchCounter = 0
     @ObservationIgnored private var replacements: [Int: Task<T, any Error>] = [:]
     @ObservationIgnored private var revertState: QueryState<T>?
+    /// D25: data handed to callers of a fetch that was cancelled with revert, by fetch id.
+    @ObservationIgnored private var cancelledResults: [Int: T] = [:]
+    /// D20: the last observer left during the running fetch, so it starts no further retry.
+    @ObservationIgnored private var retryStopped = false
     @ObservationIgnored private var gcTask: Task<Void, Never>?
     @ObservationIgnored private let pauseGate = SuspensionGate()
 
@@ -102,9 +107,9 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
     /// Clock time (ms) of the last data write.
     public var dataUpdatedAt: Int64 { state.dataUpdatedAt }
 
-    /// True when stale for any observer, or for the query's own `staleTime` if it has none.
+    /// True when stale for any enabled observer. With no observers: no data or invalidated (D32).
     public var isStale: Bool {
-        if observers.isEmpty { return isStale(staleTime: options.staleTime) }
+        if observers.isEmpty { return state.data == nil || state.isInvalidated }
         return observers.values.contains { $0.isResultStale }
     }
 
@@ -115,10 +120,15 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         return clock.now() - state.dataUpdatedAt >= ms
     }
 
+    /// Skipped by bulk refetches: every observer is disabled, or (with no observer) there is no query
+    /// function or the query never fetched (D24).
     var isDisabled: Bool {
         if !observers.isEmpty { return !observers.values.contains { $0.isEnabled } }
-        return options.fetchFn == nil
+        return options.fetchFn == nil || state.dataUpdateCount + state.errorUpdateCount == 0
     }
+
+    /// True while a garbage-collection timer is scheduled.
+    var hasGcTimer: Bool { gcTask != nil }
 
     func canFetch(networkMode: NetworkMode) -> Bool {
         networkMode == .always || onlineManager.isOnline
@@ -130,6 +140,7 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         let id = ObjectIdentifier(observer)
         if observers[id] == nil { observerOrder.append(id) }
         observers[id] = observer
+        retryStopped = false
         gcTask?.cancel()
         gcTask = nil
     }
@@ -138,7 +149,16 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         let id = ObjectIdentifier(observer)
         guard observers.removeValue(forKey: id) != nil else { return }
         observerOrder.removeAll { $0 == id }
-        if observers.isEmpty { scheduleGc() }
+        guard observers.isEmpty else { return }
+        if currentFetch != nil {
+            // D20: the running attempt finishes but starts no retry; opt-in cancels it (B16 revert).
+            if observer.cancelsOnUnsubscribe {
+                cancelFetch(silently: false)
+            } else {
+                retryStopped = true
+            }
+        }
+        scheduleGc()
     }
 
     /// Adopts new options, keeping the largest `gcTime` seen (D07).
@@ -180,6 +200,7 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         let fetchFn = options.fetchFn ?? { context in throw QueryError.missingQueryFunction(context.queryKey) }
         fetchCounter += 1
         let id = fetchCounter
+        retryStopped = false
         if revertState == nil { revertState = state }
         let opts = options
         var newState = state
@@ -202,6 +223,7 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
                     clock: clock,
                     waitIfPaused: { try await self.waitIfPaused(id: id) },
                     onFailure: { count, error in self.recordFailure(id: id, count: count, error: error) },
+                    retryStopped: { self.currentFetch?.id == id && self.retryStopped },
                     attempt: { try await fetchFn(context) }
                 )
                 try Task.checkCancellation()
@@ -216,6 +238,9 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
                     }
                     finishError(error)
                     throw error
+                }
+                if let data = cancelledResults.removeValue(forKey: id) {
+                    return data
                 }
                 if let replacement = replacements.removeValue(forKey: id) {
                     return try await replacement.value
@@ -280,6 +305,8 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         s.fetchStatus = .idle
         s.failureReason = error
         s.errorUpdateCount += 1
+        // D28: a failed fetch makes any kept data stale, so the next trigger refetches it.
+        s.isInvalidated = true
         setState(s)
         if observers.isEmpty { scheduleGc() }
     }
@@ -307,6 +334,8 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         } else {
             running.task.cancel()
             revert()
+            // D25: a caller of the cancelled fetch gets the data the query keeps, if any.
+            if let data = state.data { cancelledResults[running.id] = data }
         }
     }
 
@@ -323,9 +352,9 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         setState(s)
     }
 
-    /// D11: `initialData` fills a query that has no data and is not fetching.
+    /// D11: `initialData` fills a query that has no data, even while a fetch is running.
     func fillInitialData(from options: ResolvedQueryOptions<T>) {
-        guard let initial = options.initialData, state.data == nil, state.fetchStatus == .idle else { return }
+        guard let initial = options.initialData, state.data == nil else { return }
         var s = state
         s.data = initial
         s.dataUpdatedAt = options.initialDataUpdatedAt ?? clock.now()

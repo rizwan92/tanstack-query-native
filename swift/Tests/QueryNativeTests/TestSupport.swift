@@ -25,6 +25,7 @@ final class Counter: @unchecked Sendable {
     private var count = 0
     var value: Int { lock.withLock { count } }
     @discardableResult func increment() -> Int { lock.withLock { count += 1; return count } }
+    func reset() { lock.withLock { count = 0 } }
 }
 
 /// A gate that query/mutation functions await until the test opens it. Cancellable.
@@ -128,4 +129,30 @@ func countingOptions<T: Sendable>(
     _ value: @escaping @Sendable (Int) throws -> T
 ) -> QueryOptions<T> {
     QueryOptions(queryKey: key, queryFn: { _ in try value(counter.increment()) }, staleTime: staleTime)
+}
+
+/// Records an observer's current result, then every emitted result (what a TanStack listener array
+/// holds: our observer starts with the optimistic first result instead of emitting it).
+@MainActor
+func recordResults<Raw, Data>(_ observer: QueryObserver<Raw, Data>) -> (Recorder<QueryResult<Data>>, QuerySubscription) {
+    let recorder = Recorder<QueryResult<Data>>()
+    recorder.append(observer.result)
+    let subscription = observer.subscribe { recorder.append($0) }
+    return (recorder, subscription)
+}
+
+/// Waits until `count` tasks sleep on the clock (query functions run off the main actor).
+@MainActor
+func waitForSleepers(
+    _ clock: ManualQueryClock, _ count: Int, file: StaticString = #filePath, line: UInt = #line
+) async {
+    await waitUntil("\(count) sleepers", file: file, line: line) { clock.sleeperCount >= count }
+}
+
+/// Counts notifications of a query cache.
+@MainActor
+func countNotifications(_ cache: QueryCache) -> (Counter, QuerySubscription) {
+    let counter = Counter()
+    let subscription = cache.subscribe { counter.increment() }
+    return (counter, subscription)
 }

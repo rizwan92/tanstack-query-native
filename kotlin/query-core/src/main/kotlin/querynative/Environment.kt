@@ -5,7 +5,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CopyOnWriteArraySet
 
 /** Source of time for the client: [now] in milliseconds and [sleep]. Tests inject a virtual clock. */
 public interface QueryClock {
@@ -28,7 +28,8 @@ public object SystemQueryClock : QueryClock {
 /** An observable boolean with synchronous listeners; base of [FocusManager] and [OnlineManager]. */
 public abstract class BooleanSignal internal constructor(initial: Boolean) {
     private val state = MutableStateFlow(initial)
-    private val listeners = CopyOnWriteArrayList<(Boolean) -> Unit>()
+    // D23: a set, so adding the same listener twice registers it once.
+    private val listeners = CopyOnWriteArraySet<(Boolean) -> Unit>()
 
     /** The value as a flow. */
     public val flow: StateFlow<Boolean> = state.asStateFlow()
@@ -42,7 +43,7 @@ public abstract class BooleanSignal internal constructor(initial: Boolean) {
         listeners.forEach { it(newValue) }
     }
 
-    /** Calls [listener] on every change until the returned handle is disposed. */
+    /** Calls [listener] on every change until the returned handle is disposed. Adding the same listener again is a no-op (D23). */
     public fun addListener(listener: (Boolean) -> Unit): DisposableHandle {
         listeners += listener
         return DisposableHandle { listeners -= listener }

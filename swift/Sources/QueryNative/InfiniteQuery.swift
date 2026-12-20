@@ -45,7 +45,7 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
     public var getNextPageParam: NextParam
     /// The previous-page param (optional).
     public var getPreviousPageParam: PreviousParam?
-    /// Keep at most this many pages; fetching beyond drops pages from the other end.
+    /// Keep at most this many pages; fetching beyond drops pages from the other end. `nil` or 0 = no limit (D19).
     public var maxPages: Int?
     /// See `QueryOptions.enabled`.
     public var enabled: Bool?
@@ -69,6 +69,8 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
     public var networkMode: NetworkMode?
     /// See `QueryOptions.placeholderData`.
     public var placeholderData: PlaceholderData<InfiniteData<Page, Param>>?
+    /// See `QueryOptions.cancelOnUnsubscribe`.
+    public var cancelOnUnsubscribe: Bool?
 
     /// Creates infinite query options.
     public init(
@@ -88,6 +90,7 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
         refetchInterval: QueryDuration? = nil,
         networkMode: NetworkMode? = nil,
         placeholderData: PlaceholderData<InfiniteData<Page, Param>>? = nil,
+        cancelOnUnsubscribe: Bool? = nil,
         queryFn: @escaping @Sendable (InfiniteQueryFunctionContext<Param>) async throws -> Page
     ) {
         self.queryKey = queryKey
@@ -107,6 +110,7 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
         self.refetchInterval = refetchInterval
         self.networkMode = networkMode
         self.placeholderData = placeholderData
+        self.cancelOnUnsubscribe = cancelOnUnsubscribe
     }
 
     /// The equivalent plain query options (usable with `fetchQuery`, `prefetchQuery`, `getQueryData`).
@@ -115,7 +119,7 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
             queryKey: queryKey, enabled: enabled, staleTime: staleTime, gcTime: gcTime, retry: retry,
             retryDelay: retryDelay, refetchOnMount: refetchOnMount, refetchOnFocus: refetchOnFocus,
             refetchOnReconnect: refetchOnReconnect, refetchInterval: refetchInterval, networkMode: networkMode,
-            placeholderData: placeholderData
+            placeholderData: placeholderData, cancelOnUnsubscribe: cancelOnUnsubscribe
         )
         options.fetchBehavior = Self.behavior(
             queryFn: queryFn, initialPageParam: initialPageParam, getNext: getNextPageParam,
@@ -178,6 +182,7 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
                 var params: [Param] = []
                 var param = firstParam
                 for index in 0..<old.pages.count {
+                    try Task.checkCancellation()
                     if index > 0 {
                         guard let next = getNext(pages[pages.count - 1], pages, params[params.count - 1], params) else {
                             break
@@ -271,7 +276,8 @@ public final class InfiniteQueryObserver<Page: Sendable, Param: Sendable> {
         base.setOptions(options.queryOptions)
     }
 
-    /// Appends the next page. Ignored while any fetch of this query runs (B37).
+    /// Appends the next page. Ignored while any fetch of this query runs (B37). With no pages yet it
+    /// fetches the first page (D29).
     public func fetchNextPage() async {
         await fetchPage(.forward)
     }
@@ -287,7 +293,7 @@ public final class InfiniteQueryObserver<Page: Sendable, Param: Sendable> {
     }
 
     private func fetchPage(_ direction: FetchDirection) async {
-        guard base.query.state.fetchStatus == .idle, base.query.state.data != nil else { return }
+        guard base.query.state.fetchStatus == .idle else { return }
         let task = base.fetch(direction: direction, cancelRefetch: false)
         _ = try? await task.value
     }

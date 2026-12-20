@@ -22,9 +22,16 @@ public final class MutationObserver<Data: Sendable, Variables: Sendable, Context
         self.options = options
     }
 
-    /// Replaces the options (used by the next `mutate`).
+    /// Replaces the options. A new `mutationKey` resets the observer to `idle`; otherwise a running
+    /// mutation uses the new hooks (D22). The next `mutate` uses all the new options.
     public func setOptions(_ options: MutationOptions<Data, Variables, Context>) {
+        let keyChanged = options.mutationKey != self.options.mutationKey
         self.options = options
+        if keyChanged {
+            reset()
+        } else if let current, current.state.status == .pending {
+            current.updateHooks(from: options)
+        }
     }
 
     /// Calls `listener` with every new state.
@@ -62,6 +69,7 @@ public final class MutationObserver<Data: Sendable, Variables: Sendable, Context
         onSettled: (@MainActor (Data?, (any Error)?, Variables, Context?) throws -> Void)? = nil
     ) {
         let mutation = start()
+        mutation.begin(variables)
         Task {
             do {
                 let data = try await mutation.execute(variables)
@@ -82,6 +90,7 @@ public final class MutationObserver<Data: Sendable, Variables: Sendable, Context
     @discardableResult
     public func mutateAsync(_ variables: Variables) async throws -> Data {
         let mutation = start()
+        mutation.begin(variables)
         return try await Task { try await mutation.execute(variables) }.value
     }
 
@@ -100,7 +109,6 @@ public final class MutationObserver<Data: Sendable, Variables: Sendable, Context
             guard let self, let mutation, self.current === mutation else { return }
             self.setState(mutation.state)
         }
-        setState(mutation.state)
         return mutation
     }
 

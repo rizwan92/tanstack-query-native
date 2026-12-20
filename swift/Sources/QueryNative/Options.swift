@@ -127,6 +127,8 @@ public struct QueryDefaults: Sendable {
     public var refetchInterval: QueryDuration?
     /// See `QueryOptions.networkMode`.
     public var networkMode: NetworkMode?
+    /// See `QueryOptions.cancelOnUnsubscribe`.
+    public var cancelOnUnsubscribe: Bool?
 
     /// Creates defaults; every field is optional.
     public init(
@@ -140,7 +142,8 @@ public struct QueryDefaults: Sendable {
         refetchOnFocus: RefetchTrigger? = nil,
         refetchOnReconnect: RefetchTrigger? = nil,
         refetchInterval: QueryDuration? = nil,
-        networkMode: NetworkMode? = nil
+        networkMode: NetworkMode? = nil,
+        cancelOnUnsubscribe: Bool? = nil
     ) {
         self.queryFn = queryFn
         self.enabled = enabled
@@ -153,6 +156,7 @@ public struct QueryDefaults: Sendable {
         self.refetchOnReconnect = refetchOnReconnect
         self.refetchInterval = refetchInterval
         self.networkMode = networkMode
+        self.cancelOnUnsubscribe = cancelOnUnsubscribe
     }
 }
 
@@ -195,6 +199,9 @@ public struct QueryOptions<T: Sendable>: Sendable {
     public var initialDataUpdatedAt: Int64?
     /// Shown while pending; never cached.
     public var placeholderData: PlaceholderData<T>?
+    /// `true`: when the last observer leaves during a fetch, the running attempt is cancelled and the query
+    /// reverts (B16). Default `false`: the attempt finishes, only further retries stop (D20).
+    public var cancelOnUnsubscribe: Bool?
 
     var fetchBehavior: (@Sendable (FetchContext<T>) async throws -> T)?
 
@@ -214,7 +221,8 @@ public struct QueryOptions<T: Sendable>: Sendable {
         networkMode: NetworkMode? = nil,
         initialData: T? = nil,
         initialDataUpdatedAt: Int64? = nil,
-        placeholderData: PlaceholderData<T>? = nil
+        placeholderData: PlaceholderData<T>? = nil,
+        cancelOnUnsubscribe: Bool? = nil
     ) {
         self.queryKey = queryKey
         self.queryFn = queryFn
@@ -231,13 +239,15 @@ public struct QueryOptions<T: Sendable>: Sendable {
         self.initialData = initialData
         self.initialDataUpdatedAt = initialDataUpdatedAt
         self.placeholderData = placeholderData
+        self.cancelOnUnsubscribe = cancelOnUnsubscribe
     }
 
     var overrides: QueryDefaults {
         QueryDefaults(
             enabled: enabled, staleTime: staleTime, gcTime: gcTime, retry: retry, retryDelay: retryDelay,
             refetchOnMount: refetchOnMount, refetchOnFocus: refetchOnFocus,
-            refetchOnReconnect: refetchOnReconnect, refetchInterval: refetchInterval, networkMode: networkMode
+            refetchOnReconnect: refetchOnReconnect, refetchInterval: refetchInterval, networkMode: networkMode,
+            cancelOnUnsubscribe: cancelOnUnsubscribe
         )
     }
 }
@@ -259,6 +269,7 @@ struct ResolvedQueryOptions<T: Sendable>: Sendable {
     var initialData: T?
     var initialDataUpdatedAt: Int64?
     var placeholderData: PlaceholderData<T>?
+    var cancelOnUnsubscribe: Bool = false
 
     var intervalMilliseconds: Int64? {
         guard let ms = refetchInterval?.milliseconds, ms > 0 else { return nil }

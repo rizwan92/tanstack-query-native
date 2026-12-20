@@ -102,6 +102,7 @@ enum RetryRunner {
         clock: any QueryClock,
         waitIfPaused: @MainActor () async throws -> Void,
         onFailure: @MainActor (Int, any Error) -> Void,
+        retryStopped: @MainActor () -> Bool = { false },
         attempt: @escaping @Sendable () async throws -> T
     ) async throws -> T {
         var failures = 0
@@ -114,9 +115,11 @@ enum RetryRunner {
                 if Task.isCancelled || error is CancellationError { throw CancellationError() }
                 failures += 1
                 onFailure(failures, error)
-                guard retry.shouldRetry(failureCount: failures - 1, error: error) else { throw error }
+                guard !retryStopped(), retry.shouldRetry(failureCount: failures - 1, error: error) else { throw error }
                 let delay = retryDelay.milliseconds(attempt: failures - 1, error: error)
                 if delay > 0 { try await clock.sleep(milliseconds: delay) }
+                // D20: a retry stopped while waiting ends the fetch with the last error.
+                if retryStopped() { throw error }
             }
         }
     }

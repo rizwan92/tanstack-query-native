@@ -126,13 +126,14 @@ final class ClientMethodTests: XCTestCase {
         await waitUntil { observer.result.data == 1 }
         await env.client.prefetchQuery(countingOptions(["b"], counter: inactive, staleTime: .infinite) { $0 })
 
-        await env.client.refetchQueries()
+        await env.client.refetchQueries(QueryFilters(type: .active))
         XCTAssertEqual(active.value, 2)
-        XCTAssertEqual(inactive.value, 1, "active only by default")
+        XCTAssertEqual(inactive.value, 1, "type active skips inactive queries")
         XCTAssertFalse(observer.result.isInvalidated)
         XCTAssertFalse(observer.result.isStale)
 
-        await env.client.refetchQueries(QueryFilters(type: .all))
+        await env.client.refetchQueries()
+        XCTAssertEqual(active.value, 3, "no type refetches active and inactive (D24)")
         XCTAssertEqual(inactive.value, 2)
     }
 
@@ -202,8 +203,10 @@ final class ClientMethodTests: XCTestCase {
         XCTAssertEqual(keys(QueryFilters(queryKey: ["todo"], exact: true)), [["todo"]])
         XCTAssertEqual(keys(QueryFilters(queryKey: ["todo"], type: .active)), [["todo", 1]])
         XCTAssertEqual(keys(QueryFilters(queryKey: ["todo"], type: .inactive)), [["todo"], ["todo", 2]])
-        XCTAssertEqual(keys(QueryFilters(queryKey: ["todo"], stale: false)), [["todo", 1]])
-        XCTAssertEqual(keys(QueryFilters(stale: true, predicate: { $0.queryKey.parts.count == 1 })), [["todo"], ["user"]])
+        XCTAssertEqual(keys(QueryFilters(queryKey: ["todo"], stale: false)), [["todo"], ["todo", 1], ["todo", 2]],
+                       "unobserved queries with data are fresh until invalidated (D32)")
+        await env.client.invalidateQueries(["user"], refetchType: .none)
+        XCTAssertEqual(keys(QueryFilters(stale: true, predicate: { $0.queryKey.parts.count == 1 })), [["user"]])
         XCTAssertEqual(keys(QueryFilters(queryKey: ["todo"], type: .inactive, predicate: { $0.queryKey.parts.count == 2 })), [["todo", 2]])
 
         XCTAssertEqual(QueryKey("todo", 1), ["todo", 1])

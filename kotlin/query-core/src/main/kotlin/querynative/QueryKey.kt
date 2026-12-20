@@ -18,9 +18,13 @@ public class QueryKey(vararg parts: Any?) {
     public fun startsWith(prefix: QueryKey): Boolean =
         prefix.parts.size <= parts.size && parts.subList(0, prefix.parts.size) == prefix.parts
 
-    /** Matches [filterKey] by prefix, or by equality when [exact] is true. */
+    /**
+     * Matches [filterKey] by deep partial match (D18), or by equality when [exact] is true. Each filter part must
+     * match the part at the same position; a map part matches when every entry of the filter map matches (the key's
+     * map may have more entries); a list part matches element by element (the key's list may be longer).
+     */
     public fun matches(filterKey: QueryKey, exact: Boolean = false): Boolean =
-        if (exact) this == filterKey else startsWith(filterKey)
+        if (exact) this == filterKey else partialMatch(parts, filterKey.parts)
 
     /** A new key with [part] appended. */
     public operator fun plus(part: Any?): QueryKey = QueryKey(*(parts + listOf(part)).toTypedArray())
@@ -34,6 +38,16 @@ public class QueryKey(vararg parts: Any?) {
 
 /** Builds a [QueryKey] from its parts. */
 public fun queryKeyOf(vararg parts: Any?): QueryKey = QueryKey(*parts)
+
+/** D18: [filter] is a deep partial of [value]. */
+internal fun partialMatch(value: Any?, filter: Any?): Boolean = when {
+    value == filter -> true
+    value is Map<*, *> && filter is Map<*, *> ->
+        filter.all { (k, v) -> value.containsKey(k) && partialMatch(value[k], v) }
+    value is List<*> && filter is List<*> ->
+        filter.size <= value.size && filter.indices.all { partialMatch(value[it], filter[it]) }
+    else -> false
+}
 
 private fun normalizePart(part: Any?): Any? = when (part) {
     null, is String, is Boolean, is Long, is Double -> part

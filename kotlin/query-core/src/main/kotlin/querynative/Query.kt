@@ -19,7 +19,14 @@ public class Query<T : Any> internal constructor(
     public val queryKey: QueryKey,
     options: ResolvedQueryOptions<T>,
 ) {
-    private class FetchRun<T>(val job: Job, val deferred: CompletableDeferred<T>)
+    private class FetchRun<T>(val deferred: CompletableDeferred<T>, val cancelOnUnsubscribe: Boolean) {
+        lateinit var job: Job
+        val scratch = FetchScratch()
+
+        /** D20: the last observer left; no further retry starts. A joining caller clears it again (D31). */
+        @Volatile
+        var retryStopped = false
+    }
 
     private val lock = Any()
     private var gcTime: Duration = options.gcTime
@@ -43,16 +50,34 @@ public class Query<T : Any> internal constructor(
     /** True when at least one enabled observer watches this query. */
     public fun isActive(): Boolean = synchronized(lock) { observers.any { it.isEnabled } }
 
-    /** True when it has observers and all of them are disabled. */
-    public fun isDisabled(): Boolean = synchronized(lock) { observers.isNotEmpty() && observers.none { it.isEnabled } }
+    /**
+     * True when it has observers and all of them are disabled, or when it has none and never fetched (no data or
+     * error was ever written). Disabled queries are skipped by refetches (D24).
+     */
+    public fun isDisabled(): Boolean = synchronized(lock) {
+        if (observers.isNotEmpty()) {
+            observers.none { it.isEnabled }
+        } else {
+            val s = mutableState.value
+            s.dataUpdateCount + s.errorUpdateCount == 0
+        }
+    }
 
-    /** Stale for any observer's `staleTime`, or for the last options when unobserved (SPEC B08). */
+    /**
+     * With observers: stale for any enabled observer's `staleTime` (a disabled observer is never stale, D27).
+     * Without observers: stale only when it has no data or is invalidated (D32).
+     */
     public fun isStale(): Boolean {
         val snapshot = synchronized(lock) { observers.toList() }
         val now = client.clock.now()
-        if (snapshot.isEmpty()) return isStaleByTime(state.value, options.staleTime, now)
-        return snapshot.any { isStaleByTime(state.value, it.staleTime, now) }
+        if (snapshot.isEmpty()) return state.value.let { it.data == null || it.isInvalidated }
+        return snapshot.any { it.isEnabled && isStaleByTime(state.value, it.staleTime, now) }
     }
+
+    /** The largest `gcTime` this query has been given (D07). */
+    internal val currentGcTime: Duration get() = synchronized(lock) { gcTime }
+
+    internal val hasGcScheduled: Boolean get() = synchronized(lock) { gcJob?.isActive == true }
 
     internal val isFetchRunning: Boolean get() = synchronized(lock) { current != null }
 
@@ -70,10 +95,18 @@ public class Query<T : Any> internal constructor(
     private fun setOptionsLocked(newOptions: ResolvedQueryOptions<T>) {
         options = newOptions
         if (newOptions.gcTime > gcTime) gcTime = newOptions.gcTime
-        // initialData fills any query that has no data and is not fetching (D11).
+        // initialData fills any query that has no data, even while a fetch runs (D11). It is not a data update:
+        // dataUpdateCount stays as it is, and a running fetch keeps its fetchStatus.
         val s = mutableState.value
-        if (s.data == null && current == null && newOptions.initialData != null) {
-            mutableState.value = initialStateOf(newOptions)
+        val initial = newOptions.initialData
+        if (s.data == null && initial != null) {
+            mutableState.value = s.copy(
+                data = initial,
+                dataUpdatedAt = newOptions.initialDataUpdatedAt ?: client.clock.now(),
+                error = null,
+                isInvalidated = false,
+                status = QueryStatus.Success,
+            )
         }
     }
 
@@ -112,7 +145,19 @@ public class Query<T : Any> internal constructor(
     }
 
     internal fun removeObserver(observer: QueryObserver<T, *>) {
-        write { observers.remove(observer) }
+        var cancelRun = false
+        val removedIt = synchronized(lock) {
+            val removedNow = observers.remove(observer)
+            val run = current
+            if (removedNow && observers.isEmpty() && run != null) {
+                // D20: leaving stops retries; opt-in cancelOnUnsubscribe cancels the running attempt too.
+                if (run.cancelOnUnsubscribe) cancelRun = true else run.retryStopped = true
+            }
+            removedNow
+        }
+        if (!removedIt) return
+        notifyObservers()
+        if (cancelRun) cancel()
         scheduleGc()
     }
 
@@ -146,7 +191,10 @@ public class Query<T : Any> internal constructor(
         val deferred = write {
             if (newOptions != null) setOptionsLocked(newOptions)
             val running = current
-            if (running != null && !cancelRefetch) return@write running.deferred
+            if (running != null && !cancelRefetch) {
+                running.retryStopped = false // D31: a joining caller wants the result, so retries continue
+                return@write running.deferred
+            }
             running?.job?.cancel()
             val deferred = running?.deferred ?: CompletableDeferred()
             val gen = ++generation
@@ -160,8 +208,10 @@ public class Query<T : Any> internal constructor(
                 error = if (prev.data == null) null else prev.error,
                 status = if (prev.data == null) QueryStatus.Pending else prev.status,
             )
-            val job = client.scope.launch(start = CoroutineStart.LAZY) { execute(gen, opts, direction, deferred) }
-            current = FetchRun(job, deferred)
+            val run = FetchRun(deferred, opts.cancelOnUnsubscribe)
+            val job = client.scope.launch(start = CoroutineStart.LAZY) { execute(gen, opts, direction, run) }
+            run.job = job
+            current = run
             gcJob?.cancel()
             gcJob = null
             toStart = job
@@ -175,8 +225,9 @@ public class Query<T : Any> internal constructor(
         gen: Long,
         opts: ResolvedQueryOptions<T>,
         direction: FetchDirection?,
-        deferred: CompletableDeferred<T>,
+        run: FetchRun<T>,
     ) {
+        val deferred = run.deferred
         try {
             val data = runWithRetry(
                 clock = client.clock,
@@ -187,8 +238,9 @@ public class Query<T : Any> internal constructor(
                 onPause = { updateFetch(gen) { it.copy(fetchStatus = FetchStatus.Paused) } },
                 onContinue = { updateFetch(gen) { it.copy(fetchStatus = FetchStatus.Fetching) } },
                 onFail = { count, error -> updateFetch(gen) { it.copy(failureCount = count, failureReason = error) } },
+                mayRetry = { !run.retryStopped },
             ) {
-                opts.queryFn(QueryFunctionContext(queryKey, direction, mutableState.value.data))
+                opts.queryFn(QueryFunctionContext(queryKey, direction, mutableState.value.data, run.scratch))
             }
             val now = client.clock.now()
             val won = finish(gen) {
@@ -218,6 +270,8 @@ public class Query<T : Any> internal constructor(
                     errorUpdateCount = it.errorUpdateCount + 1,
                     status = QueryStatus.Error,
                     fetchStatus = FetchStatus.Idle,
+                    // D28: a failed (background) fetch makes existing data stale.
+                    isInvalidated = true,
                 )
             }
             if (won) deferred.completeExceptionally(e)
@@ -242,18 +296,28 @@ public class Query<T : Any> internal constructor(
         failureReason = null,
     )
 
-    /** Cancels the running fetch, if any (B16). Callers waiting on it get a [CancellationException]. */
-    internal fun cancel() {
+    /**
+     * Cancels the running fetch, if any (B16). Callers waiting on it get the kept data when [resolveWithData] and the
+     * query has data (D25), otherwise a [CancellationException].
+     */
+    internal fun cancel(resolveWithData: Boolean = true) {
         var run: FetchRun<T>? = null
+        var kept: T? = null
         write {
             run = current ?: return@write
             generation++
             current = null
             mutableState.value = revertedState(mutableState.value)
+            kept = mutableState.value.data
         }
         run?.let {
             it.job.cancel()
-            it.deferred.completeExceptionally(CancellationException("Query $queryKey was cancelled"))
+            val data = kept
+            if (resolveWithData && data != null) {
+                it.deferred.complete(data)
+            } else {
+                it.deferred.completeExceptionally(CancellationException("Query $queryKey was cancelled"))
+            }
         }
         if (run != null) scheduleGc()
     }
@@ -278,13 +342,13 @@ public class Query<T : Any> internal constructor(
     }
 
     internal fun reset() {
-        cancel()
+        cancel(resolveWithData = false)
         write { mutableState.value = initialStateOf(options) }
     }
 
     /** Called by the cache on removal: cancels and moves observers to a fresh entry (B29). */
     internal fun destroy() {
-        cancel()
+        cancel(resolveWithData = false)
         val snapshot = synchronized(lock) {
             removed = true
             gcJob?.cancel()

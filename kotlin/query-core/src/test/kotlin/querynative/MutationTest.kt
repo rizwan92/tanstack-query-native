@@ -164,10 +164,16 @@ class MutationTest {
         assertTrue(observer.state.value.isSuccess)
         assertFalse(observer.state.value.isPaused)
 
+        // D33: resumePausedMutations() while offline leaves the mutation paused; reconnect runs it.
         online.setOnline(false)
         observer.mutate(Unit)
         runCurrent()
         assertTrue(observer.state.value.isPaused)
+        client.resumePausedMutations()
+        runCurrent()
+        assertEquals(1, calls)
+        assertTrue(observer.state.value.isPaused)
+        online.setOnline(true)
         client.resumePausedMutations()
         runCurrent()
         assertEquals(2, calls)

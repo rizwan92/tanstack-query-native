@@ -34,7 +34,7 @@ public data class InfiniteQueryOptions<TPage : Any, TParam>(
     val getNextPageParam: (lastPage: TPage, allPages: List<TPage>, lastPageParam: TParam, allPageParams: List<TParam>) -> TParam?,
     /** Param of the page before the first one, or null when there is none. */
     val getPreviousPageParam: ((firstPage: TPage, allPages: List<TPage>, firstPageParam: TParam, allPageParams: List<TParam>) -> TParam?)? = null,
-    /** Keep at most this many pages. */
+    /** Keep at most this many pages; null or 0 = no limit (D19). */
     val maxPages: Int? = null,
     /** See [QueryOptions.staleTime]. */
     val staleTime: Duration? = null,
@@ -56,6 +56,8 @@ public data class InfiniteQueryOptions<TPage : Any, TParam>(
     val refetchInterval: Duration? = null,
     /** See [QueryOptions.networkMode]. */
     val networkMode: NetworkMode? = null,
+    /** See [QueryOptions.cancelOnUnsubscribe]. */
+    val cancelOnUnsubscribe: Boolean? = null,
     /** Fetches one page. */
     val queryFn: suspend (PageContext<TParam>) -> TPage,
 ) {
@@ -81,6 +83,7 @@ public data class InfiniteQueryOptions<TPage : Any, TParam>(
         refetchOnReconnect = refetchOnReconnect,
         refetchInterval = refetchInterval,
         networkMode = networkMode,
+        cancelOnUnsubscribe = cancelOnUnsubscribe,
         queryFn = ::fetchPages,
     )
 
@@ -95,32 +98,51 @@ public data class InfiniteQueryOptions<TPage : Any, TParam>(
         when (ctx.direction) {
             FetchDirection.Forward -> {
                 val param = nextParam(old) ?: return old
-                val pages = old.pages + page(param, FetchDirection.Forward)
-                val params = old.pageParams + param
-                val drop = maxPages?.let { (pages.size - it).coerceAtLeast(0) } ?: 0
-                return InfiniteData(pages.drop(drop), params.drop(drop))
+                val newPage = page(param, FetchDirection.Forward)
+                return InfiniteData(old.pages.addBounded(newPage, maxPages), old.pageParams.addBounded(param, maxPages))
             }
             FetchDirection.Backward -> {
                 val param = previousParam(old) ?: return old
-                val pages = listOf(page(param, FetchDirection.Backward)) + old.pages
-                val params = listOf(param) + old.pageParams
-                val drop = maxPages?.let { (pages.size - it).coerceAtLeast(0) } ?: 0
-                return InfiniteData(pages.dropLast(drop), params.dropLast(drop))
+                val newPage = page(param, FetchDirection.Backward)
+                return InfiniteData(
+                    old.pages.addBounded(newPage, maxPages, prepend = true),
+                    old.pageParams.addBounded(param, maxPages, prepend = true),
+                )
             }
             null -> {
-                // Refetch every loaded page in order, recomputing params from the fresh pages (B35).
-                val pages = mutableListOf<TPage>()
-                val params = mutableListOf<TParam>()
-                var param: TParam = old.pageParams.first()
-                for (i in old.pages.indices) {
-                    if (i > 0) param = getNextPageParam(pages.last(), pages.toList(), params.last(), params.toList()) ?: break
-                    pages += page(param, FetchDirection.Forward)
+                // Refetch every loaded page in order, recomputing params from the fresh pages (B35). Pages already
+                // refetched by an earlier attempt of this fetch are kept, so a retry continues at the failed page.
+                @Suppress("UNCHECKED_CAST")
+                val progress = ctx.fetchScratch.value as? RefetchProgress<TPage, TParam>
+                    ?: RefetchProgress<TPage, TParam>().also { ctx.fetchScratch.value = it }
+                val pages = progress.pages
+                val params = progress.params
+                while (pages.size < old.pages.size) {
+                    val param = if (pages.isEmpty()) {
+                        old.pageParams.first()
+                    } else {
+                        getNextPageParam(pages.last(), pages.toList(), params.last(), params.toList()) ?: break
+                    }
+                    val fresh = page(param, FetchDirection.Forward)
+                    pages += fresh
                     params += param
                 }
-                return InfiniteData(pages, params)
+                return InfiniteData(pages.toList(), params.toList())
             }
         }
     }
+}
+
+private class RefetchProgress<TPage, TParam> {
+    val pages = mutableListOf<TPage>()
+    val params = mutableListOf<TParam>()
+}
+
+/** [item] appended (or prepended), keeping at most [max] items from the far end; null or 0 = no limit (B36, D19). */
+internal fun <T> List<T>.addBounded(item: T, max: Int?, prepend: Boolean = false): List<T> {
+    val all = if (prepend) listOf(item) + this else this + item
+    if (max == null || max <= 0 || all.size <= max) return all
+    return if (prepend) all.take(max) else all.takeLast(max)
 }
 
 /** What an infinite-query observer sees (SPEC §6). The base result is in [query]. */
@@ -175,12 +197,12 @@ public data class InfiniteQueryResult<TPage : Any, TParam>(
     /** A full background refetch (not a page fetch) is running. */
     val isRefetching: Boolean get() = query.isRefetching && !isFetchingNextPage && !isFetchingPreviousPage
 
-    /** Loads the next page; ignored while a fetch runs or before the first page exists (B37, D12). */
+    /** Loads the next page (the first page when none is loaded, D29); ignored while a fetch runs (B37, D12). */
     public fun fetchNextPage() {
         owner?.fetchNextPage()
     }
 
-    /** Loads the previous page; ignored while a fetch runs or before the first page exists. */
+    /** Loads the previous page (the first page when none is loaded); ignored while a fetch runs. */
     public fun fetchPreviousPage() {
         owner?.fetchPreviousPage()
     }
@@ -220,7 +242,7 @@ public class InfiniteQueryObserver<TPage : Any, TParam>(
         base.setOptions(options.toQueryOptions())
     }
 
-    /** Loads the next page; ignored while a fetch runs or before the first page exists (B37, D12). */
+    /** Loads the next page (the first page when none is loaded, D29); ignored while a fetch runs (B37, D12). */
     public fun fetchNextPage() {
         fetchPage(FetchDirection.Forward)
     }
@@ -228,10 +250,11 @@ public class InfiniteQueryObserver<TPage : Any, TParam>(
     /** Loads the next page and waits for it. */
     public suspend fun fetchNextPageAsync(): InfiniteQueryResult<TPage, TParam> {
         fetchPage(FetchDirection.Forward)?.join()
+        base.refresh()
         return result.value
     }
 
-    /** Loads the previous page; ignored while a fetch runs or before the first page exists. */
+    /** Loads the previous page (the first page when none is loaded); ignored while a fetch runs. */
     public fun fetchPreviousPage() {
         fetchPage(FetchDirection.Backward)
     }
@@ -239,12 +262,13 @@ public class InfiniteQueryObserver<TPage : Any, TParam>(
     /** Loads the previous page and waits for it. */
     public suspend fun fetchPreviousPageAsync(): InfiniteQueryResult<TPage, TParam> {
         fetchPage(FetchDirection.Backward)?.join()
+        base.refresh()
         return result.value
     }
 
     private fun fetchPage(direction: FetchDirection): Deferred<*>? {
         val query = base.currentQuery
-        if (query.isFetchRunning || query.state.value.data == null) return null
+        if (query.isFetchRunning) return null
         return base.fetch(direction, cancelRefetch = false)
     }
 

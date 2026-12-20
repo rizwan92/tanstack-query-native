@@ -1,6 +1,7 @@
 package querynative
 
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.async
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -119,13 +120,18 @@ public typealias MutationResult<TData, TVariables, TContext> = MutationState<TDa
 /** One mutation run in the client's mutation cache. */
 public class Mutation<TData, TVariables, TContext> internal constructor(
     private val client: QueryClient,
-    private val options: MutationOptions<TData, TVariables, TContext>,
+    options: MutationOptions<TData, TVariables, TContext>,
     private val variables: TVariables,
-    private val resumeTickAtStart: Long,
     private val scopeTurn: CompletableDeferred<Unit>,
 ) {
     private val listeners = CopyOnWriteArrayList<() -> Unit>()
     private val mutableState: MutableStateFlow<MutationState<TData, TVariables, TContext>>
+    private val done = CompletableDeferred<Unit>()
+
+    /** Hooks are read when they run, so [setOptions] reaches a running mutation (D22). */
+    @Volatile
+    private var options: MutationOptions<TData, TVariables, TContext> = options
+    private val scopeId: String? = options.scope
 
     /** Key from the options. */
     public val mutationKey: QueryKey? get() = options.mutationKey
@@ -146,6 +152,16 @@ public class Mutation<TData, TVariables, TContext> internal constructor(
         state = mutableState.asStateFlow()
     }
 
+    /** New options for this run; the scope stays the one it was queued in (D22). */
+    internal fun setOptions(newOptions: MutationOptions<TData, TVariables, TContext>) {
+        options = newOptions
+    }
+
+    /** Suspends until this mutation has finished (success, error or cancellation). */
+    internal suspend fun awaitDone() {
+        done.await()
+    }
+
     internal fun addListener(listener: () -> Unit) {
         listeners += listener
     }
@@ -162,10 +178,11 @@ public class Mutation<TData, TVariables, TContext> internal constructor(
 
     /** Runs hooks and the function (B38–B43); returns the data or throws. */
     internal suspend fun execute(): TData {
-        val networkMode = options.networkMode ?: NetworkMode.Online
+        val start = options
+        val networkMode = start.networkMode ?: NetworkMode.Online
         var context: TContext? = null
         try {
-            options.onMutate?.let { onMutate ->
+            start.onMutate?.let { onMutate ->
                 context = onMutate(variables)
                 update { it.copy(context = context) }
             }
@@ -174,10 +191,10 @@ public class Mutation<TData, TVariables, TContext> internal constructor(
             val fn = options.mutationFn ?: throw IllegalStateException("No mutationFn: pass one or use setMutationDefaults")
             val data = runWithRetry(
                 clock = client.clock,
-                retry = options.retry ?: RetryPolicy.Never,
-                retryDelay = options.retryDelay ?: RetryDelay.Exponential,
+                retry = start.retry ?: RetryPolicy.Never,
+                retryDelay = start.retryDelay ?: RetryDelay.Exponential,
                 canRun = { client.canFetch(networkMode) },
-                awaitContinue = { client.awaitMutationContinue(resumeTickAtStart) },
+                awaitContinue = { client.awaitMutationContinue() },
                 onPause = { update { it.copy(isPaused = true) } },
                 onContinue = { update { it.copy(isPaused = false) } },
                 onFail = { count, error -> update { it.copy(failureCount = count, failureReason = error) } },
@@ -199,14 +216,26 @@ public class Mutation<TData, TVariables, TContext> internal constructor(
             throw e
         } catch (e: Throwable) {
             try {
-                options.onError?.invoke(e, variables, context)
-                options.onSettled?.invoke(null, e, variables, context)
+                // D21: a throwing hook here keeps the mutation's error; the hook's error goes to the error handler.
+                runErrorPathHook { options.onError?.invoke(e, variables, context) }
+                runErrorPathHook { options.onSettled?.invoke(null, e, variables, context) }
             } finally {
                 update { it.copy(status = MutationStatus.Error, error = e, isPaused = false) }
             }
             throw e
         } finally {
-            client.finishMutation(this, options.scope, scopeTurn)
+            client.finishMutation(this, scopeId, scopeTurn)
+            done.complete(Unit)
+        }
+    }
+
+    private suspend fun runErrorPathHook(hook: suspend () -> Unit) {
+        try {
+            hook()
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            client.errorHandler(e)
         }
     }
 }
@@ -228,9 +257,22 @@ public class MutationObserver<TData, TVariables, TContext>(
     /** State of the latest call; `Idle` before the first call and after [reset]. */
     public val state: StateFlow<MutationResult<TData, TVariables, TContext>> = mutableState.asStateFlow()
 
-    /** Replaces the options for later calls. */
+    /**
+     * Replaces the options. The new hooks also apply to a mutation that is still running (D22). A new `mutationKey`
+     * (both old and new set and different) resets this observer to `Idle`.
+     */
     public fun setOptions(options: MutationOptions<TData, TVariables, TContext>) {
-        synchronized(lock) { this.options = options }
+        val (previous, running) = synchronized(lock) {
+            val prev = this.options
+            this.options = options
+            prev to current
+        }
+        val keyChanged = previous.mutationKey != null && options.mutationKey != null && previous.mutationKey != options.mutationKey
+        if (keyChanged) {
+            reset()
+        } else {
+            running?.setOptions(client.mergeMutationOptions(options))
+        }
     }
 
     private fun sync() {
@@ -265,7 +307,8 @@ public class MutationObserver<TData, TVariables, TContext>(
         onSettled: (suspend (data: TData?, error: Throwable?, variables: TVariables, context: TContext?) -> Unit)? = null,
     ) {
         val mutation = start(variables)
-        client.scope.launch {
+        // Undispatched: `onMutate` runs at once, inside this call (D05).
+        client.scope.launch(start = CoroutineStart.UNDISPATCHED) {
             val outcome = runCatching { mutation.execute() }
             val error = outcome.exceptionOrNull()
             if (error is CancellationException) throw error
@@ -296,7 +339,7 @@ public class MutationObserver<TData, TVariables, TContext>(
     /** Runs the mutation and returns its data, or throws its error. */
     public suspend fun mutateAsync(variables: TVariables): TData {
         val mutation = start(variables)
-        return client.scope.async { mutation.execute() }.await()
+        return client.scope.async(start = CoroutineStart.UNDISPATCHED) { mutation.execute() }.await()
     }
 
     /** Back to `Idle`; clears data and error (B46). A running call continues but is no longer shown. */

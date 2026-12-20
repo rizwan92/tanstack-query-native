@@ -75,7 +75,15 @@ public class QueryFunctionContext internal constructor(
     /** Direction for infinite-query page fetches; null for normal queries. */
     public val direction: FetchDirection?,
     internal val previousData: Any?,
+    /** Shared by every attempt of one fetch, so a retry can continue where the last attempt stopped. */
+    internal val fetchScratch: FetchScratch = FetchScratch(),
 )
+
+/** Per-fetch memory shared by the attempts of one fetch (used by infinite refetches). */
+internal class FetchScratch {
+    @Volatile
+    var value: Any? = null
+}
 
 /**
  * Query options without a data type; used for client defaults and [QueryClient.setQueryDefaults].
@@ -104,6 +112,8 @@ public data class QueryDefaults(
     val refetchInterval: Duration? = null,
     /** Network mode. */
     val networkMode: NetworkMode? = null,
+    /** Cancel the running fetch when the last observer leaves (D20). */
+    val cancelOnUnsubscribe: Boolean? = null,
 ) {
     /** These defaults overridden by every non-null field of [other]. */
     public fun mergedWith(other: QueryDefaults): QueryDefaults = QueryDefaults(
@@ -118,6 +128,7 @@ public data class QueryDefaults(
         refetchOnReconnect = other.refetchOnReconnect ?: refetchOnReconnect,
         refetchInterval = other.refetchInterval ?: refetchInterval,
         networkMode = other.networkMode ?: networkMode,
+        cancelOnUnsubscribe = other.cancelOnUnsubscribe ?: cancelOnUnsubscribe,
     )
 }
 
@@ -156,6 +167,11 @@ public data class QueryOptions<T : Any>(
     val refetchInterval: Duration? = null,
     /** Network mode. Default [NetworkMode.Online]. */
     val networkMode: NetworkMode? = null,
+    /**
+     * Default false: when the last observer leaves, the running attempt finishes but no retry starts (D20).
+     * True: the running fetch is cancelled and the query reverts (B16).
+     */
+    val cancelOnUnsubscribe: Boolean? = null,
     /** Written to the cache as real data when the query has none. */
     val initialData: T? = null,
     /** Clock time (ms) [initialData] was fetched; default: now. */
@@ -177,6 +193,7 @@ public data class QueryOptions<T : Any>(
         refetchOnReconnect = refetchOnReconnect,
         refetchInterval = refetchInterval,
         networkMode = networkMode,
+        cancelOnUnsubscribe = cancelOnUnsubscribe,
     )
 }
 
@@ -184,6 +201,7 @@ public data class QueryOptions<T : Any>(
 internal class ResolvedQueryOptions<T : Any>(
     val queryKey: QueryKey,
     val queryFn: suspend (QueryFunctionContext) -> T,
+    val hasQueryFn: Boolean,
     val staleTime: Duration,
     val gcTime: Duration,
     val enabled: Boolean,
@@ -194,6 +212,7 @@ internal class ResolvedQueryOptions<T : Any>(
     val refetchOnReconnect: RefetchMode,
     val refetchInterval: Duration?,
     val networkMode: NetworkMode,
+    val cancelOnUnsubscribe: Boolean,
     val initialData: T?,
     val initialDataUpdatedAt: Long?,
     val placeholderData: ((T?) -> T?)?,
@@ -205,11 +224,12 @@ internal class ResolvedQueryOptions<T : Any>(
         fun <T : Any> from(options: QueryOptions<T>, defaults: QueryDefaults, imperative: Boolean = false): ResolvedQueryOptions<T> {
             val merged = defaults.mergedWith(options.asDefaults())
             val key = options.queryKey
-            val fn: suspend (QueryFunctionContext) -> T = (merged.queryFn as (suspend (QueryFunctionContext) -> T)?)
-                ?: { throw MissingQueryFunctionException(key) }
+            val given = merged.queryFn as (suspend (QueryFunctionContext) -> T)?
+            val fn: suspend (QueryFunctionContext) -> T = given ?: { throw MissingQueryFunctionException(key) }
             return ResolvedQueryOptions(
                 queryKey = key,
                 queryFn = fn,
+                hasQueryFn = given != null,
                 staleTime = merged.staleTime ?: Duration.ZERO,
                 gcTime = merged.gcTime ?: DEFAULT_GC_TIME,
                 enabled = merged.enabled ?: true,
@@ -221,6 +241,7 @@ internal class ResolvedQueryOptions<T : Any>(
                 refetchOnReconnect = merged.refetchOnReconnect ?: RefetchMode.IfStale,
                 refetchInterval = merged.refetchInterval,
                 networkMode = merged.networkMode ?: NetworkMode.Online,
+                cancelOnUnsubscribe = merged.cancelOnUnsubscribe ?: false,
                 initialData = options.initialData,
                 initialDataUpdatedAt = options.initialDataUpdatedAt,
                 placeholderData = options.placeholderData,

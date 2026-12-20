@@ -20,7 +20,9 @@ Swift `func test_TQ_queryObserver_54_disabledHasNoTimers()`), and its row's clas
 
 Counts are TanStack tests that need the feature (a test can need two).
 
-**Wave 1: behaviour alignment and ports (no new features)**
+**Wave 1: behaviour alignment and ports (no new features). Done:** 153 rows ported on Kotlin, 152 on Swift.
+The others are skipped as kept differences (D30) or as impossible in one language; see
+[`ported-kotlin.md`](ported-kotlin.md) and [`ported-swift.md`](ported-swift.md). Kotlin has 222 tests and Swift 227.
 - The DIFFERS decisions D18–D31.
 - All 131 PORT rows.
 

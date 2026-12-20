@@ -229,7 +229,7 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
     /// The current state.
     public private(set) var state = MutationState<Data, Variables, Context>()
 
-    @ObservationIgnored let resolved: ResolvedMutationOptions<Data, Variables, Context>
+    @ObservationIgnored private(set) var resolved: ResolvedMutationOptions<Data, Variables, Context>
     @ObservationIgnored weak var cache: MutationCache?
     @ObservationIgnored private let clock: any QueryClock
     @ObservationIgnored private let onlineManager: OnlineManager
@@ -282,25 +282,40 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
         return networkOK && (cache?.isFirstInScope(self) ?? true)
     }
 
-    /// Runs the mutation: `onMutate` → function (with retries, pausing) → `onSuccess`/`onError` → `onSettled`.
-    func execute(_ variables: Variables) async throws -> Data {
-        let options = resolved.options
+    /// D22: a running mutation uses the hooks of the latest options its observer was given.
+    func updateHooks(from options: MutationOptions<Data, Variables, Context>) {
+        resolved.options.onMutate = options.onMutate
+        resolved.options.onSuccess = options.onSuccess
+        resolved.options.onError = options.onError
+        resolved.options.onSettled = options.onSettled
+    }
+
+    /// Puts the mutation in `pending` at once (called synchronously by `mutate`), before any scheduling.
+    func begin(_ variables: Variables) {
+        guard state.status == .idle else { return }
         var start = MutationState<Data, Variables, Context>()
         start.status = .pending
         start.variables = variables
         start.submittedAt = clock.now()
         start.isPaused = !canRun
         setState(start)
+    }
+
+    /// Runs the mutation: `onMutate` → function (with retries, pausing) → `onSuccess`/`onError` → `onSettled`.
+    func execute(_ variables: Variables) async throws -> Data {
+        begin(variables)
         var context: Context?
         do {
-            if let onMutate = options.onMutate {
+            if let onMutate = resolved.options.onMutate {
                 let value = try await onMutate(variables)
                 context = value
                 var s = state
                 s.context = value
                 setState(s)
             }
-            guard let fn = resolved.mutationFn else { throw QueryError.missingMutationFunction(options.mutationKey) }
+            guard let fn = resolved.mutationFn else {
+                throw QueryError.missingMutationFunction(resolved.options.mutationKey)
+            }
             let data = try await RetryRunner.run(
                 retry: resolved.retry,
                 retryDelay: resolved.retryDelay,
@@ -314,8 +329,8 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
                 },
                 attempt: { try await fn(variables) }
             )
-            try await options.onSuccess?(data, variables, context)
-            try await options.onSettled?(data, nil, variables, context)
+            try await resolved.options.onSuccess?(data, variables, context)
+            try await resolved.options.onSettled?(data, nil, variables, context)
             var s = state
             s.status = .success
             s.data = data
@@ -327,8 +342,9 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
             finish()
             return data
         } catch {
-            try? await options.onError?(error, variables, context)
-            try? await options.onSettled?(nil, error, variables, context)
+            // D21: a throwing hook here keeps the mutation's error; the hook's error goes to the error handler.
+            do { try await resolved.options.onError?(error, variables, context) } catch { cache?.report(error) }
+            do { try await resolved.options.onSettled?(nil, error, variables, context) } catch { cache?.report(error) }
             var s = state
             s.status = .error
             s.error = error
@@ -403,10 +419,15 @@ public final class MutationCache {
     @ObservationIgnored private let listeners = ListenerSet<Void>()
     @ObservationIgnored let clock: any QueryClock
     @ObservationIgnored let onlineManager: OnlineManager
+    @ObservationIgnored var errorHandler: (@MainActor (any Error) -> Void)?
 
     init(clock: any QueryClock, onlineManager: OnlineManager) {
         self.clock = clock
         self.onlineManager = onlineManager
+    }
+
+    func report(_ error: any Error) {
+        errorHandler?(error)
     }
 
     /// Every cached mutation, oldest first.
@@ -457,8 +478,14 @@ public final class MutationCache {
         listeners.emit(())
     }
 
-    func onOnline() {
+    /// On reconnect: wakes the paused mutations (at once) and returns a task that ends when they, and those
+    /// queued behind them in a scope, have settled (D26).
+    func resumePausedOnReconnect() -> Task<Void, Never> {
+        let paused = entries.filter { $0.isPaused }
         for mutation in entries { mutation.wake(force: false) }
+        return Task {
+            for mutation in paused { await mutation.waitUntilSettled() }
+        }
     }
 
     func resumePaused() async {

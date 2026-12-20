@@ -116,6 +116,7 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
     public func refetch(cancelRefetch: Bool = true) async -> QueryResult<Data> {
         let task = query.fetch(options: resolved, cancelRefetch: cancelRefetch)
         _ = try? await task.value
+        updateResult()
         return result
     }
 
@@ -140,7 +141,9 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
     }
 
     var isEnabled: Bool { resolved.enabled }
-    var isResultStale: Bool { query.isStale(staleTime: resolved.staleTime) }
+    /// D27: a disabled observer is never stale.
+    var isResultStale: Bool { resolved.enabled && query.isStale(staleTime: resolved.staleTime) }
+    var cancelsOnUnsubscribe: Bool { resolved.cancelOnUnsubscribe }
     var wantsFocusRefetch: Bool { resolved.enabled && shouldFetch(on: resolved.refetchOnFocus) }
     var wantsReconnectRefetch: Bool { resolved.enabled && shouldFetch(on: resolved.refetchOnReconnect) }
 
@@ -208,7 +211,7 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
             status: status,
             fetchStatus: fetchStatus,
             isPlaceholderData: isPlaceholder,
-            isStale: query.isStale(staleTime: resolved.staleTime),
+            isStale: isResultStale,
             isFetched: state.dataUpdateCount > 0 || state.errorUpdateCount > 0,
             isInvalidated: state.isInvalidated,
             fetchDirection: state.fetchDirection,

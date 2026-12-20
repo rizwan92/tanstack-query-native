@@ -155,7 +155,7 @@ class ClientMethodsTest {
         launch { client.fetchQuery(QueryOptions(queryKeyOf("b")) { inactiveApi.get() }) }
         advance(100)
 
-        launch { client.refetchQueries() }
+        launch { client.refetchQueries(QueryFilters(type = QueryTypeFilter.Active)) }
         runCurrent()
         assertTrue(observer.result.value.isFetching)
         assertFalse(client.getQueryState<String>(queryKeyOf("a"))!!.isInvalidated)
@@ -213,8 +213,10 @@ class ClientMethodsTest {
         val active = QueryObserver(client, QueryOptions(queryKeyOf("todos", 1), staleTime = Duration.INFINITE) { "a" })
         active.subscribe()
         runCurrent()
-        client.setQueryData<String>(queryKeyOf("todos", 2)) { "b" } // inactive, stale (staleTime 0)
+        client.setQueryData<String>(queryKeyOf("todos", 2)) { "b" }
         client.setQueryData<String>(queryKeyOf("users")) { "c" }
+        // Without observers only invalidation (or no data) makes a query stale (D32).
+        client.invalidateQueries(QueryFilters(queryKey = queryKeyOf("todos", 2), exact = true), refetchType = RefetchType.None)
 
         fun keys(filters: QueryFilters) = client.findQueries(filters).map { it.queryKey }.toSet()
 
@@ -222,7 +224,7 @@ class ClientMethodsTest {
         assertEquals(emptySet(), keys(QueryFilters(queryKey = queryKeyOf("todos"), exact = true)))
         assertEquals(setOf(queryKeyOf("todos", 1)), keys(QueryFilters(type = QueryTypeFilter.Active)))
         assertEquals(setOf(queryKeyOf("todos", 2), queryKeyOf("users")), keys(QueryFilters(type = QueryTypeFilter.Inactive)))
-        assertEquals(setOf(queryKeyOf("todos", 1)), keys(QueryFilters(stale = false)))
+        assertEquals(setOf(queryKeyOf("todos", 1), queryKeyOf("users")), keys(QueryFilters(stale = false)))
         assertEquals(setOf(queryKeyOf("todos", 2)), keys(QueryFilters(queryKey = queryKeyOf("todos"), stale = true)))
         assertEquals(
             setOf(queryKeyOf("users")),

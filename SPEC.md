@@ -60,7 +60,7 @@ Stored per query:
 | `failureReason` | Error of the last failed attempt in the current fetch. |
 | `status` | `pending` (no data yet), `success`, `error`. |
 | `fetchStatus` | `fetching`, `paused` (wants to fetch but offline), `idle`. |
-| `isInvalidated` | Set by `invalidateQueries`; cleared by a successful fetch or a data write. |
+| `isInvalidated` | Set by `invalidateQueries` and by a failed fetch (D28); cleared by a successful fetch or a data write. |
 
 Result seen by an observer (`QueryResult`) adds derived flags:
 `isPending`, `isSuccess`, `isError`, `isFetching`, `isPaused`,
@@ -105,7 +105,7 @@ starts with `prefixKey`. Precedence: client defaults < matching query defaults (
 - B05 First observer of an empty query: `pending` + `fetching` (`isLoading`), then `success` with data, `fetchStatus = idle`.
 - B06 Error with no data: `status = error`, `error` set, `data` null. Error after data: data kept, `status = error`, `error` set.
 - B07 Retry: a failing function is retried `retry` times with `retryDelay`; `failureCount`/`failureReason` update after each failed attempt; the error is surfaced only after the last attempt.
-- B08 Staleness: data is stale when `now - dataUpdatedAt >= staleTime` or `isInvalidated`. With `staleTime = Infinite` only invalidation makes it stale.
+- B08 Staleness: data is stale when `now - dataUpdatedAt >= staleTime` or `isInvalidated`. With `staleTime = Infinite` only invalidation makes it stale. A query with no observers is stale only when it has no data or is invalidated (D32).
 - B09 Refetch on mount: a new observer refetches stale data (`refetchOnMount = true`), always (`always`), never (`false`). Fresh data is not refetched.
 - B10 Refetch on focus and reconnect follow the same rule, for active queries only.
 - B11 `enabled = false` never fetches by itself; `refetch()` fetches.
@@ -169,7 +169,7 @@ State: `status` (`idle`, `pending`, `success`, `error`), `data`, `error`, `varia
 - B40 A hook that awaits `invalidateQueries` delays the mutation's `success` until the refetch finishes.
 - B41 Mutations are not deduplicated: two `mutate` calls run two functions.
 - B42 Mutations with the same `scope` id run one at a time, in call order; others wait (`isPaused = true` while waiting). No scope = run in parallel.
-- B43 Offline with `networkMode = online`: the mutation waits paused (`isPaused = true`, `status = pending`) and runs on reconnect. `resumePausedMutations()` runs them now.
+- B43 Offline with `networkMode = online`: the mutation waits paused (`isPaused = true`, `status = pending`) and runs on reconnect. `resumePausedMutations()` runs them now if online; offline they stay paused (D33).
 - B44 Per-call callbacks of `mutate` run only for the latest call of that observer; option hooks run for every call.
 - B45 `setMutationDefaults(mutationKey, options)` gives defaults by mutation key prefix.
 - B46 `reset()` puts the observer back to `idle` and clears its data and error.
@@ -223,9 +223,9 @@ Where §1–§9 left room, both libraries do this (TanStack's behaviour unless a
   `unmount()` are idempotent (start/stop listening).
 - D09 **Missing query function** is a query error (`missingQueryFunction`), not a crash.
 - D10 **Fetch start without data** sets `status = pending` and clears the error; with data the status is kept.
-- D11 **`initialData`** fills any query that has no data and is not fetching.
+- D11 **`initialData`** fills any query that has no data, even while a fetch is running.
 - D12 **Infinite paging (B37).** `fetchNextPage()`/`fetchPreviousPage()` do nothing while any fetch of the
-  query runs (paused included) or before the first page exists.
+  query runs (paused included). With no pages, `fetchNextPage()` loads the first page (D29).
 - D13 **Imperative fetches.** `fetchQuery`, `prefetchQuery` and `ensureQueryData` default to `retry = 0`
   unless the options or query defaults set it.
 - D14 **Cancel (B16, B17).** Cancelling keeps the current data (writes made during the fetch survive).
@@ -265,6 +265,11 @@ reason is given.
   subscriber (fire-and-forget is the native use); time comes from `QueryClock`, not a timeout provider;
   a plain cancel never leaves a `CancelledError` in the state.
 - D31 **Unsubscribe and resubscribe during one fetch** reuse that fetch (one function call).
+- D32 **Staleness without observers** (filters, `invalidateQueries`, `refetchQueries`): stale = no data or
+  `isInvalidated`. With observers, stale if any enabled observer's `staleTime` says so.
+- D33 **`resumePausedMutations()` offline** leaves them paused; they run on reconnect.
+- D34 **Kept native difference:** an observer whose query was removed and collected attaches to the entry
+  now in the cache and applies the mount rule (TanStack can reuse the dead instance and skip the fetch).
 
 ## 11. Not in v0.1 (planned)
 
