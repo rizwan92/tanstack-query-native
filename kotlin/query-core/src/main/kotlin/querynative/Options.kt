@@ -181,8 +181,11 @@ public open class QueryFunctionContext internal constructor(
     internal val fetchScratch: FetchScratch = FetchScratch(),
 )
 
-/** Per-fetch memory shared by the attempts of one fetch (used by infinite refetches). */
-internal class FetchScratch {
+/**
+ * Per-fetch memory shared by the attempts of one fetch (used by infinite refetches). [owner] is the query running
+ * the fetch, so a streamed query function can write to it while this fetch is current (W6-01).
+ */
+internal class FetchScratch(val owner: Query<*>? = null) {
     @Volatile
     var value: Any? = null
 }
