@@ -437,7 +437,8 @@ needed it is ported.
 - W7-11 **`createQueryPersister`** (fine-grained persister): stores each query separately in a storage the
   app gives (`getItem`, `setItem`, `removeItem`), restores it before the query function runs.
 
-## 18. Not in v0.1 (planned)
+## 18. Out of scope
 
-`useQueries`/combine, suspense-style
-APIs, devtools, query cancellation on unsubscribe (opt-in), structural sharing of partial objects.
+React-only features with no native meaning: Suspense, server rendering and streaming of pending
+promises, transitions, StrictMode, React `Activity`. Devtools. Partial structural sharing of object
+graphs on Swift (value types make it moot).
