@@ -23,6 +23,9 @@ android {
     buildFeatures {
         compose = true
     }
+    testOptions {
+        unitTests.isIncludeAndroidResources = true
+    }
     publishing {
         singleVariant("release") {
             withSourcesJar()
@@ -41,6 +44,12 @@ dependencies {
     api(libs.androidx.lifecycle.runtime.compose)
     implementation(libs.androidx.lifecycle.process)
     testImplementation(libs.kotlin.test)
+    testImplementation(libs.junit4)
+    testImplementation(libs.kotlinx.coroutines.test)
+    testImplementation(libs.robolectric)
+    testImplementation(libs.androidx.compose.ui.test.junit4)
+    testImplementation(libs.androidx.compose.foundation)
+    debugImplementation(libs.androidx.compose.ui.test.manifest)
 }
 
 afterEvaluate {

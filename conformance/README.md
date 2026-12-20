@@ -70,4 +70,4 @@ The others are skipped as kept differences (D30) or as impossible in one languag
 **After the core:** port the matching TanStack adapter tests to `query-compose` and `QueryNativeSwiftUI`.
 Those adapter tests come from `react-query`'s `useQuery`, `useInfiniteQuery`, `useMutation`, `useQueries`,
 `useIsFetching` and `useMutationState`, with React-only cases such as Suspense and error boundaries
-marked N/A. Devtools are out of scope.
+marked N/A. Devtools are out of scope. Compose: done, see [`react-query/`](react-query/).

@@ -10,6 +10,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -17,6 +18,8 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
 import querynative.InfiniteQueryObserver
 import querynative.InfiniteQueryOptions
 import querynative.InfiniteQueryResult
@@ -61,7 +64,11 @@ public fun <T : Any, R> rememberQuery(
 ): State<QueryResult<R>> {
     val observer = remember(client) { QueryObserver(client, options, select) }
     SideEffect { observer.setOptions(options, select) }
-    return observer.result.collectWhileStarted(observer, observer::subscribe, observer::unsubscribe)
+    // What we show is the optimistic result for this frame's options (TanStack `useBaseQuery`): the first frame already
+    // shows the fetch that subscribing starts, and a new key shows its own query before the observer moves to it.
+    return observeWhileStarted(observer, observer.result, attach = { observer.subscribe(); observer::unsubscribe }) {
+        observer.getOptimisticResult(options)
+    }
 }
 
 /** Observes an infinite query while STARTED; the result has `fetchNextPage()` and `hasNextPage`. */
@@ -72,7 +79,9 @@ public fun <TPage : Any, TParam> rememberInfiniteQuery(
 ): State<InfiniteQueryResult<TPage, TParam>> {
     val observer = remember(client) { InfiniteQueryObserver(client, options) }
     SideEffect { observer.setOptions(options) }
-    return observer.result.collectWhileStarted(observer, observer::subscribe, observer::unsubscribe)
+    return observeWhileStarted(observer, observer.result, attach = { observer.subscribe(); observer::unsubscribe }) {
+        observer.getOptimisticResult(options)
+    }
 }
 
 /** A mutation observer that survives recomposition, and its state. Call `mutate` on [MutationHandle.observer]. */
@@ -86,7 +95,12 @@ public fun <TData, TVariables, TContext> rememberMutation(
     // W3-06: keep the current mutation in the cache while on screen; afterwards it is collected after its gcTime.
     DisposableEffect(observer) {
         observer.subscribe()
-        onDispose { observer.unsubscribe() }
+        // Leaving also forgets the current mutation, so per-call `mutate` hooks no longer run (TanStack: they need a
+        // listener); option hooks and the mutation itself still finish.
+        onDispose {
+            observer.unsubscribe()
+            observer.reset()
+        }
     }
     val state by observer.state.collectAsState()
     return MutationHandle(observer, state)
@@ -106,19 +120,32 @@ public class MutationHandle<TData, TVariables, TContext> internal constructor(
     public fun reset(): Unit = observer.reset()
 }
 
-/** Collects [this] and keeps the observer subscribed while the lifecycle is at least STARTED. */
+/**
+ * Keeps an observer attached while the lifecycle is at least STARTED ([attach] returns the detach function) and
+ * returns [shownNow] for this frame. A delivery on [delivered] recomposes the caller only when [shownNow] then gives
+ * a different value, so equal deliveries cost no frame.
+ */
 @Composable
-private fun <V> StateFlow<V>.collectWhileStarted(key: Any, subscribe: () -> Unit, unsubscribe: () -> Unit): State<V> {
+internal fun <V, S> observeWhileStarted(
+    key: Any,
+    delivered: StateFlow<V>,
+    attach: () -> () -> Unit,
+    shownNow: () -> S,
+): State<S> {
     val lifecycleOwner = LocalLifecycleOwner.current
     LaunchedEffect(key, lifecycleOwner) {
         lifecycleOwner.repeatOnLifecycle(Lifecycle.State.STARTED) {
-            subscribe()
+            val detach = attach()
             try {
                 awaitCancellation()
             } finally {
-                unsubscribe()
+                detach()
             }
         }
     }
-    return collectAsStateWithLifecycle(lifecycleOwner = lifecycleOwner)
+    val shown = shownNow()
+    val latest = rememberUpdatedState(shownNow)
+    val changes = remember(key) { delivered.map { latest.value() }.distinctUntilChanged() }
+    changes.collectAsStateWithLifecycle(initialValue = shown, lifecycleOwner = lifecycleOwner).value
+    return rememberUpdatedState(shown)
 }
