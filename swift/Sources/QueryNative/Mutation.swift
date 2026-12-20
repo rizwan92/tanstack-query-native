@@ -320,6 +320,9 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
     @ObservationIgnored private var gcTask: Task<Void, Never>?
     @ObservationIgnored private var observers: [ObjectIdentifier: AnyObject] = [:]
     @ObservationIgnored private var observerOrder: [ObjectIdentifier] = []
+    /// W5-03: built from a persisted pending state; nothing runs it until it is resumed.
+    @ObservationIgnored private var isRestored = false
+    @ObservationIgnored private var restoredRun: Task<Data, any Error>?
 
     init(
         id: Int, resolved: ResolvedMutationOptions<Data, Variables, Context>, clock: any QueryClock,
@@ -450,8 +453,13 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
         let erasedVariables: any Sendable = variables
         func erasedContext() -> (any Sendable)? { context.map { $0 as any Sendable } }
         do {
-            try await config.onMutate?(erasedVariables, self, fnContext)
-            if let onMutate = resolved.options.onMutate {
+            if isRestored {
+                // W5-03: a restored mutation already ran `onMutate`; its result is in the state.
+                context = state.context
+            } else {
+                try await config.onMutate?(erasedVariables, self, fnContext)
+            }
+            if !isRestored, let onMutate = resolved.options.onMutate {
                 let value = try await onMutate(variables, fnContext)
                 context = value
                 var s = state
@@ -535,7 +543,42 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
 
     func wake(force: Bool) {
         if force { forceRun = true }
+        startRestoredRun()
         gate.resumeAll()
+    }
+
+    /// W5-03: puts a persisted state into a new mutation. A pending one waits paused until it is resumed
+    /// (`resumePausedMutations()`, reconnect, its scope, or `continue()`), then runs without `onMutate`.
+    func restore(_ restored: MutationState<Data, Variables, Context>) {
+        var s = restored
+        if s.status == .pending {
+            isRestored = true
+            s.isPaused = true
+        }
+        state = s
+    }
+
+    @discardableResult
+    private func startRestoredRun() -> Task<Data, any Error>? {
+        guard isRestored, !isSettled else { return nil }
+        if let restoredRun { return restoredRun }
+        guard let variables = state.variables ?? (() as Any as? Variables) else { return nil }
+        let run = Task { try await self.execute(variables) }
+        restoredRun = run
+        return run
+    }
+
+    /// Continues a paused mutation now (TanStack `continue`): a restored one starts running, a waiting one
+    /// stops waiting for the network. Returns the data or throws the error when it settles.
+    @discardableResult
+    public func `continue`() async throws -> Data {
+        forceRun = true
+        if let run = startRestoredRun() { return try await run.value }
+        gate.resumeAll()
+        await waitUntilSettled()
+        if let error = state.error { throw error }
+        guard let data = state.data else { throw CancellationError() }
+        return data
     }
 
     func wakeForFocus() {
@@ -643,14 +686,25 @@ public final class MutationCache {
         return build(client.resolve(options))
     }
 
+    /// W5-03: adds a mutation with a restored `state` (e.g. from `hydrate`). A `pending` one is paused and
+    /// runs when resumed (`resumePausedMutations()`, reconnect or `continue()`), skipping `onMutate`.
+    public func build<Data, Variables, Context>(
+        _ options: MutationOptions<Data, Variables, Context>, state: MutationState<Data, Variables, Context>
+    ) -> CachedMutation<Data, Variables, Context> {
+        guard let client else { preconditionFailure("MutationCache used after its QueryClient was released") }
+        return build(client.resolve(options), state: state)
+    }
+
     func build<Data, Variables, Context>(
-        _ resolved: ResolvedMutationOptions<Data, Variables, Context>
+        _ resolved: ResolvedMutationOptions<Data, Variables, Context>,
+        state: MutationState<Data, Variables, Context>? = nil
     ) -> CachedMutation<Data, Variables, Context> {
         nextID += 1
         let mutation = CachedMutation(
             id: nextID, resolved: resolved, clock: clock, focusManager: focusManager, onlineManager: onlineManager,
             cache: self
         )
+        if let state { mutation.restore(state) }
         entries.append(mutation)
         if let scope = resolved.options.scope { scopeQueues[scope, default: []].append(nextID) }
         mutation.scheduleGc()

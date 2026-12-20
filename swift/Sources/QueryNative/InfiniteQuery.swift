@@ -87,6 +87,8 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
     public var meta: QueryMeta?
     /// See `QueryOptions.notifyOnChangeProps` (W3-14).
     public var notifyOnChangeProps: NotifyOnChangeProps?
+    /// See `QueryOptions.persister` (W5-04): wraps the whole fetch (all pages of a refetch).
+    public var persister: QueryPersister<InfiniteData<Page, Param>>?
 
     /// Creates infinite query options.
     public init(
@@ -111,6 +113,7 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
         retryOnMount: Bool? = nil,
         meta: QueryMeta? = nil,
         notifyOnChangeProps: NotifyOnChangeProps? = nil,
+        persister: QueryPersister<InfiniteData<Page, Param>>? = nil,
         queryFn: @escaping @Sendable (InfiniteQueryFunctionContext<Param>) async throws -> Page
     ) {
         self.queryKey = queryKey
@@ -135,6 +138,7 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
         self.retryOnMount = retryOnMount
         self.meta = meta
         self.notifyOnChangeProps = notifyOnChangeProps
+        self.persister = persister
     }
 
     /// Creates options whose query function is `.skip` (W2-03): only cached pages are shown.
@@ -172,7 +176,7 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
             refetchOnReconnect: refetchOnReconnect, refetchInterval: refetchInterval, networkMode: networkMode,
             placeholderData: placeholderData, cancelOnUnsubscribe: cancelOnUnsubscribe,
             refetchIntervalInBackground: refetchIntervalInBackground, retryOnMount: retryOnMount, meta: meta,
-            notifyOnChangeProps: notifyOnChangeProps
+            notifyOnChangeProps: notifyOnChangeProps, persister: persister
         )
         options.isSkipped = isSkipped
         guard !isSkipped else { return options }

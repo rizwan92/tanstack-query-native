@@ -116,7 +116,18 @@ public final class QueryCache {
 
     /// The typed query with exactly this key, if cached with data type `T`.
     public func query<T: Sendable>(_ key: QueryKey, as type: T.Type = T.self) -> CachedQuery<T>? {
-        entries[hash(key)] as? CachedQuery<T>
+        let queryHash = hash(key)
+        guard let existing = entries[queryHash] else { return nil }
+        if let typed = existing as? CachedQuery<T> { return typed }
+        guard let client else { return nil }
+        var options = client.resolve(QueryOptions<T>(queryKey: key))
+        options.queryHash = queryHash
+        return adoptHydrated(existing, options: options, requireData: true)
+    }
+
+    /// W5-02: puts `replacement` in the place of the query cached under its hash (same position, no events).
+    func replace(_ replacement: any ManagedQuery) {
+        entries[replacement.queryHash] = replacement
     }
 
     /// Every query matching `filters` (by key prefix unless `exact`), oldest first (W3-01).
@@ -144,8 +155,11 @@ public final class QueryCache {
         return build(client.resolve(options))
     }
 
-    func build<T: Sendable>(_ options: ResolvedQueryOptions<T>) -> CachedQuery<T> {
+    func build<T: Sendable>(_ options: ResolvedQueryOptions<T>, state: QueryState<T>? = nil) -> CachedQuery<T> {
         if let existing = entries[options.queryHash] {
+            if let adopted: CachedQuery<T> = adoptHydrated(existing, options: options, requireData: false) {
+                return adopted
+            }
             guard let typed = existing as? CachedQuery<T> else {
                 preconditionFailure("Query \(options.queryKey) holds \(Swift.type(of: existing)), not CachedQuery<\(T.self)>. One key must always hold one data type.")
             }
@@ -153,7 +167,8 @@ public final class QueryCache {
             return typed
         }
         let query = CachedQuery(
-            options: options, clock: clock, focusManager: focusManager, onlineManager: onlineManager, cache: self
+            options: options, clock: clock, focusManager: focusManager, onlineManager: onlineManager, cache: self,
+            state: state
         )
         entries[options.queryHash] = query
         order.append(options.queryHash)

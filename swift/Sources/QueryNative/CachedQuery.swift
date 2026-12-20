@@ -84,10 +84,13 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
     /// Bumped whenever a new data instance is stored; not when structural sharing keeps the old one (W2-13).
     /// `select` is memoised per generation (W2-04).
     @ObservationIgnored private(set) var dataGeneration = 0
+    /// W5-02: set on a query created by `hydrate` (its hydrate defaults) until it is built with a data type;
+    /// while set, a `build` with another data type re-types it.
+    @ObservationIgnored var hydrationDefaults: QueryDefaults?
 
     init(
         options: ResolvedQueryOptions<T>, clock: any QueryClock, focusManager: FocusManager,
-        onlineManager: OnlineManager, cache: QueryCache
+        onlineManager: OnlineManager, cache: QueryCache, state: QueryState<T>? = nil
     ) {
         self.queryKey = options.queryKey
         self.queryHash = options.queryHash
@@ -96,7 +99,7 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         self.focusManager = focusManager
         self.onlineManager = onlineManager
         self.cache = cache
-        self.state = Self.initialState(options: options, now: clock.now())
+        self.state = state ?? Self.initialState(options: options, now: clock.now())
     }
 
     /// W2-02: function forms of `initialData` / `initialDataUpdatedAt` run here, once per use.
@@ -436,6 +439,14 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         s.isInvalidated = false
         s.dataUpdateCount += 1
         setState(s, .success)
+    }
+
+    /// W5-02: writes a hydrated state; the running fetch (and its `fetchStatus`) is kept.
+    func hydrate(_ newState: QueryState<T>) {
+        var s = newState
+        s.fetchStatus = state.fetchStatus
+        dataGeneration += 1
+        setState(s, .setState)
     }
 
     /// D11: `initialData` fills a query that has no data, even while a fetch is running.

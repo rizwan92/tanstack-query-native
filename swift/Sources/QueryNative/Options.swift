@@ -372,6 +372,8 @@ public struct QueryDefaults: Sendable {
     public var queryKeyHashFn: (@Sendable (QueryKey) -> String)?
     /// See `QueryOptions.notifyOnChangeProps`.
     public var notifyOnChangeProps: NotifyOnChangeProps?
+    /// See `QueryOptions.persister` (W5-04). Its result must have the query's data type.
+    public var persister: QueryPersister<any Sendable>?
 
     /// Creates defaults; every field is optional.
     public init(
@@ -393,7 +395,8 @@ public struct QueryDefaults: Sendable {
         meta: QueryMeta? = nil,
         structuralSharing: StructuralSharing<any Sendable>? = nil,
         queryKeyHashFn: (@Sendable (QueryKey) -> String)? = nil,
-        notifyOnChangeProps: NotifyOnChangeProps? = nil
+        notifyOnChangeProps: NotifyOnChangeProps? = nil,
+        persister: QueryPersister<any Sendable>? = nil
     ) {
         self.queryFn = queryFn
         self.enabled = enabled
@@ -414,6 +417,7 @@ public struct QueryDefaults: Sendable {
         self.structuralSharing = structuralSharing
         self.queryKeyHashFn = queryKeyHashFn
         self.notifyOnChangeProps = notifyOnChangeProps
+        self.persister = persister
     }
 
     /// These defaults with every field that `other` sets replaced by `other`'s value (W3-08).
@@ -437,7 +441,8 @@ public struct QueryDefaults: Sendable {
             meta: other.meta ?? meta,
             structuralSharing: other.structuralSharing ?? structuralSharing,
             queryKeyHashFn: other.queryKeyHashFn ?? queryKeyHashFn,
-            notifyOnChangeProps: other.notifyOnChangeProps ?? notifyOnChangeProps
+            notifyOnChangeProps: other.notifyOnChangeProps ?? notifyOnChangeProps,
+            persister: other.persister ?? persister
         )
     }
 }
@@ -506,6 +511,9 @@ public struct QueryOptions<T: Sendable>: Sendable {
     public var queryKeyHashFn: (@Sendable (QueryKey) -> String)?
     /// Which result changes reach listeners and `watch` streams (W3-14). Default `.all`.
     public var notifyOnChangeProps: NotifyOnChangeProps?
+    /// Wraps the query function, e.g. to read from or write to storage (W5-04). When set, `networkMode`
+    /// defaults to `.offlineFirst`.
+    public var persister: QueryPersister<T>?
 
     var fetchBehavior: (@Sendable (FetchContext<T>) async throws -> T)?
 
@@ -533,7 +541,8 @@ public struct QueryOptions<T: Sendable>: Sendable {
         meta: QueryMeta? = nil,
         structuralSharing: StructuralSharing<T>? = nil,
         queryKeyHashFn: (@Sendable (QueryKey) -> String)? = nil,
-        notifyOnChangeProps: NotifyOnChangeProps? = nil
+        notifyOnChangeProps: NotifyOnChangeProps? = nil,
+        persister: QueryPersister<T>? = nil
     ) {
         self.queryKey = queryKey
         self.queryFn = queryFn
@@ -558,6 +567,7 @@ public struct QueryOptions<T: Sendable>: Sendable {
         self.structuralSharing = structuralSharing
         self.queryKeyHashFn = queryKeyHashFn
         self.notifyOnChangeProps = notifyOnChangeProps
+        self.persister = persister
     }
 
     /// Creates options whose query function is `.skip` (W2-03): the query only shows cached data.
@@ -584,7 +594,8 @@ public struct QueryOptions<T: Sendable>: Sendable {
         meta: QueryMeta? = nil,
         structuralSharing: StructuralSharing<T>? = nil,
         queryKeyHashFn: (@Sendable (QueryKey) -> String)? = nil,
-        notifyOnChangeProps: NotifyOnChangeProps? = nil
+        notifyOnChangeProps: NotifyOnChangeProps? = nil,
+        persister: QueryPersister<T>? = nil
     ) {
         self.init(
             queryKey: queryKey, queryFn: nil, enabled: enabled, staleTime: staleTime, gcTime: gcTime,
@@ -594,7 +605,7 @@ public struct QueryOptions<T: Sendable>: Sendable {
             cancelOnUnsubscribe: cancelOnUnsubscribe, refetchIntervalInBackground: refetchIntervalInBackground,
             retryOnMount: retryOnMount, throwOnError: throwOnError, meta: meta,
             structuralSharing: structuralSharing, queryKeyHashFn: queryKeyHashFn,
-            notifyOnChangeProps: notifyOnChangeProps
+            notifyOnChangeProps: notifyOnChangeProps, persister: persister
         )
         self.isSkipped = true
     }
@@ -732,10 +743,19 @@ public struct DefaultOptions: Sendable {
     public var queries: QueryDefaults
     /// Defaults for every mutation.
     public var mutations: MutationDefaults
+    /// Defaults for `dehydrate(client)` (W5-01); options given to the call win.
+    public var dehydrate: DehydrateOptions
+    /// Defaults for `hydrate(client, state)` (W5-02); options given to the call win.
+    public var hydrate: HydrateOptions
 
     /// Creates client defaults.
-    public init(queries: QueryDefaults = QueryDefaults(), mutations: MutationDefaults = MutationDefaults()) {
+    public init(
+        queries: QueryDefaults = QueryDefaults(), mutations: MutationDefaults = MutationDefaults(),
+        dehydrate: DehydrateOptions = DehydrateOptions(), hydrate: HydrateOptions = HydrateOptions()
+    ) {
         self.queries = queries
         self.mutations = mutations
+        self.dehydrate = dehydrate
+        self.hydrate = hydrate
     }
 }
