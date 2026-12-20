@@ -405,7 +405,39 @@ needed it is ported.
 - W6-04 **Cancel** stops collecting the stream; the data collected so far stays. With
   `cancelOnUnsubscribe` (D20) leaving the screen stops the stream.
 
-## 17. Not in v0.1 (planned)
+## 17. Wave 7: core fixes found by the adapter tests
 
-Persistence (`dehydrate`/`hydrate`, persisted paused mutations), `useQueries`/combine, suspense-style
+- W7-01 **Optional fetch on option change** (TanStack `shouldFetchOptionally`): when an observer's key
+  changes or `enabled` turns on, it fetches if the (new) query is stale, ignoring `refetchOnMount` and
+  `retryOnMount` (these apply only to mounting). Replaces the "mount rule" wording of B22 for key changes.
+- W7-02 **Optimistic result predicts that fetch:** `getOptimisticResult` shows `fetching` (and resets
+  `failureCount`/`failureReason`) when subscribing or the option change will fetch, so no frame shows
+  `idle` before the request starts. `getOptimisticResult(options, select)` applies a new select at once.
+- W7-03 **Per-call hooks on `mutateAsync`** (`onSuccess`, `onError`, `onSettled`), same order rules as D05.
+- W7-04 **Infinite query options:** `select` (observer-level, lifting D16), `initialData`, `placeholderData`,
+  `fetchNextPage(cancelRefetch)` / `fetchPreviousPage(cancelRefetch)` (default true: cancels a running
+  fetch, as TanStack), result flags `isRefetchError`, `isLoadingError` (also on plain queries),
+  `isFetchNextPageError`/`isFetchPreviousPageError`; `isRefetching` excludes page fetches.
+- W7-05 **`subscribed` option** (default true): false = the observer reads the cache but does not
+  subscribe (no fetch, no refetch triggers).
+- W7-06 **`retryOnMount` as a function** of the query. `setQueryData(key, updatedAt = ...)`.
+  `errorUpdateCount` on `QueryResult`.
+- W7-07 **Stable combine/select:** the `QueriesObserver` combine memo is keyed on the results, the combine
+  function identity and the entry hashes; it does not combine at construction; a select or combine that
+  throws again keeps the previous error (no endless update loop).
+- W7-08 **Resolved options cache:** an observer resolves its options once per new options value (the key
+  hash function runs once, not on every read).
+- W7-09 **Swift Observation:** observers expose a result whose reads can be limited by
+  `notifyOnChangeProps` (SwiftUI redraws only for listed props); `InfiniteQueryObserver.options` is not
+  observed. A synchronous `client.startPrefetchQuery` starts a prefetch at once on every OS version.
+- W7-10 **Adapter pieces:** a hydration boundary (Compose `HydrationBoundary(state) { }`, SwiftUI
+  `.hydrationBoundary(state)`) that hydrates new queries at once and newer data after first render; an
+  error-reset boundary (Compose `QueryErrorResetBoundary`, SwiftUI `.queryErrorResetBoundary`) that lets
+  queries with errors refetch on reset; an explicit `client` parameter on every SwiftUI wrapper.
+- W7-11 **`createQueryPersister`** (fine-grained persister): stores each query separately in a storage the
+  app gives (`getItem`, `setItem`, `removeItem`), restores it before the query function runs.
+
+## 18. Not in v0.1 (planned)
+
+`useQueries`/combine, suspense-style
 APIs, devtools, query cancellation on unsubscribe (opt-in), structural sharing of partial objects.
