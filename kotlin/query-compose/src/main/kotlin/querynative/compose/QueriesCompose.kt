@@ -5,6 +5,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -39,7 +40,9 @@ public fun <R> rememberQueries(
             }
         }
     }
-    return observer.result.collectAsStateWithLifecycle(lifecycleOwner = lifecycleOwner)
+    observer.result.collectAsStateWithLifecycle(lifecycleOwner = lifecycleOwner).value
+    // As in rememberQuery: show the optimistic results for this frame's list (TanStack `useQueries`).
+    return rememberUpdatedState(observer.getOptimisticResult(queries, combine).combined())
 }
 
 /** Like [rememberQueries] without combine: the list of entry results, in order. */

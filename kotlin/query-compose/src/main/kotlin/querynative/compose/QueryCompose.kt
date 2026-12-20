@@ -10,6 +10,7 @@ import androidx.compose.runtime.State
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -61,7 +62,11 @@ public fun <T : Any, R> rememberQuery(
 ): State<QueryResult<R>> {
     val observer = remember(client) { QueryObserver(client, options, select) }
     SideEffect { observer.setOptions(options, select) }
-    return observer.result.collectWhileStarted(observer, observer::subscribe, observer::unsubscribe)
+    // Reading the delivered result makes this frame recompose on every delivery; what we show is the optimistic result
+    // for the options of this frame (TanStack `useBaseQuery`): the first frame already shows the fetch that subscribing
+    // starts, and a new key shows its own query before the observer moves to it.
+    observer.result.collectWhileStarted(observer, observer::subscribe, observer::unsubscribe).value
+    return rememberUpdatedState(observer.getOptimisticResult(options))
 }
 
 /** Observes an infinite query while STARTED; the result has `fetchNextPage()` and `hasNextPage`. */
@@ -72,7 +77,8 @@ public fun <TPage : Any, TParam> rememberInfiniteQuery(
 ): State<InfiniteQueryResult<TPage, TParam>> {
     val observer = remember(client) { InfiniteQueryObserver(client, options) }
     SideEffect { observer.setOptions(options) }
-    return observer.result.collectWhileStarted(observer, observer::subscribe, observer::unsubscribe)
+    observer.result.collectWhileStarted(observer, observer::subscribe, observer::unsubscribe).value
+    return rememberUpdatedState(observer.getOptimisticResult(options))
 }
 
 /** A mutation observer that survives recomposition, and its state. Call `mutate` on [MutationHandle.observer]. */
