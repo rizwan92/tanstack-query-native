@@ -6,7 +6,6 @@ plugins {
 }
 
 group = "io.github.tanstackquerynative"
-version = "0.1.0-SNAPSHOT"
 
 android {
     namespace = "querynative.compose"
@@ -17,8 +16,8 @@ android {
         minSdk = 24
     }
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_17
-        targetCompatibility = JavaVersion.VERSION_17
+        sourceCompatibility = JavaVersion.VERSION_11
+        targetCompatibility = JavaVersion.VERSION_11
     }
     buildFeatures {
         compose = true
@@ -35,6 +34,10 @@ android {
 
 kotlin {
     explicitApi()
+    compilerOptions {
+        // Same as query-core: usable from apps that compile to Java 11.
+        jvmTarget.set(org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_11)
+    }
 }
 
 dependencies {
