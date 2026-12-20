@@ -237,6 +237,35 @@ Where §1–§9 left room, both libraries do this (TanStack's behaviour unless a
   stored in `QueryOptions`. Infinite queries have no `select` in v0.1.
 - D17 **Placeholder data** reports `status = success` (`isPending = false`, `isPlaceholderData = true`).
 
+Settled from the TanStack test comparison (`conformance/`). TanStack's behaviour wins unless a native
+reason is given.
+
+- D18 **Key matching is a deep partial match.** A filter key matches a query key when each filter part
+  matches the part at the same position; a map part matches when every entry of the filter map matches
+  (the query map may have more entries); lists match element by element. Equality of whole keys (B01) is unchanged.
+- D19 **`maxPages = 0` or unset means no limit.**
+- D20 **Leaving stops retries.** When the last observer leaves, the current attempt finishes (B15) but
+  no further retry starts; the query keeps its last state. A new observer refetches by the mount rule.
+  Opt-in `cancelOnUnsubscribe = true` cancels the running attempt too (and the query then reverts as B16).
+- D21 **A throwing option hook in the error path** (`onError`, `onSettled`) keeps the original mutation
+  error; the hook's error is reported to the client's error handler, not to the caller.
+- D22 **`setOptions` on a mutation observer** applies the new hooks to a mutation that is still running.
+  Changing its `mutationKey` resets the observer to `idle`.
+- D23 **Listeners are a set.** Adding the same listener twice registers it once.
+- D24 **`refetchQueries()` with no `type`** refetches active and inactive queries (disabled ones and
+  ones without a query function are skipped).
+- D25 **Cancel returns old data.** A `fetchQuery` caller whose fetch is cancelled with revert gets the
+  previous data if the query had any; with no data it gets a cancellation error (D14 otherwise unchanged).
+- D26 **Reconnect order.** On reconnect, paused mutations resume first; queries refetch after they settle.
+- D27 **A disabled observer is never stale** (`isStale = false`) and schedules no stale or interval timers.
+- D28 **A failed background refetch makes the data stale**, so the next trigger refetches it even within `staleTime`.
+- D29 **`fetchNextPage()` on a query with no pages** fetches the first page (replaces the first half of D12).
+- D30 **Kept native differences:** `mount()`/`unmount()` stay idempotent (D08, one client per app);
+  null/nil is never data (Kotlin `T : Any`, Swift optionals); per-call `mutate` hooks run even with no
+  subscriber (fire-and-forget is the native use); time comes from `QueryClock`, not a timeout provider;
+  a plain cancel never leaves a `CancelledError` in the state.
+- D31 **Unsubscribe and resubscribe during one fetch** reuse that fetch (one function call).
+
 ## 11. Not in v0.1 (planned)
 
 Persistence (`dehydrate`/`hydrate`, persisted paused mutations), `useQueries`/combine, suspense-style
