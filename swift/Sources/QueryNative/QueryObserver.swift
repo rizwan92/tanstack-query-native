@@ -33,6 +33,8 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
     /// W2-11: update counts of the query when this observer started watching it.
     @ObservationIgnored private var mountCounts = (data: 0, error: 0)
     @ObservationIgnored private var isAttached = false
+    /// W5-05: waits for the client to finish restoring a persisted cache.
+    @ObservationIgnored private var restoreListener: Int?
 
     private struct SelectMemo {
         let version: Int
@@ -90,12 +92,24 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
         query.setOptions(resolved)
         query.addObserver(self)
         if shouldFetchOnMount() { query.fetch(options: resolved) }
+        if restoreListener == nil {
+            restoreListener = client.restoreEndListeners.add { [weak self] _ in self?.restoringDidEnd() }
+        }
         updateResult()
         updateInterval(force: true)
     }
 
+    /// W5-05: once the persisted cache is restored, the mount rule runs against the restored data.
+    private func restoringDidEnd() {
+        guard isAttached else { return }
+        if shouldFetchOnMount() { query.fetch(options: resolved) }
+        updateResult()
+    }
+
     private func detach() {
         isAttached = false
+        if let id = restoreListener { client.restoreEndListeners.remove(id) }
+        restoreListener = nil
         query.removeObserver(self)
         intervalTask?.cancel()
         intervalTask = nil
@@ -200,7 +214,7 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
         on trigger: QueryOptionValue<RefetchTrigger, CachedQuery<Raw>>,
         query: CachedQuery<Raw>, resolved: ResolvedQueryOptions<Raw>
     ) -> Bool {
-        guard resolved.isEnabled(query) else { return false }
+        guard resolved.isEnabled(query), !client.isRestoring else { return false }
         let staleTime = resolved.staleTime(query)
         if staleTime == .static { return false }
         switch trigger.resolve(query) {
@@ -216,7 +230,7 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
     }
 
     private func shouldFetchOnMount(query: CachedQuery<Raw>, resolved: ResolvedQueryOptions<Raw>) -> Bool {
-        guard resolved.isEnabled(query) else { return false }
+        guard resolved.isEnabled(query), !client.isRestoring else { return false }
         if query.state.data == nil {
             return !(query.state.status == .error && !resolved.retryOnMount)
         }
@@ -260,7 +274,8 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
             while !Task.isCancelled {
                 do { try await clock.sleep(milliseconds: ms) } catch { return }
                 guard let self else { return }
-                if self.client.focusManager.isFocused || self.resolved.refetchIntervalInBackground {
+                if !self.client.isRestoring,
+                   self.client.focusManager.isFocused || self.resolved.refetchIntervalInBackground {
                     self.query.fetch(options: self.resolved)
                 }
             }

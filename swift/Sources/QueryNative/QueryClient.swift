@@ -36,6 +36,13 @@ public final class QueryClient {
     @ObservationIgnored private var mutationDefaults: [(key: QueryKey, defaults: MutationDefaults)] = []
     @ObservationIgnored private var managerSubscriptions: [QuerySubscription] = []
     @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored let restoreEndListeners = ListenerSet<Void>()
+
+    /// W5-05: true while a persisted cache is being restored (`persistQueryClient` sets it). Observers do not
+    /// fetch meanwhile; when it turns false they fetch by the normal rules. Observable from SwiftUI.
+    public var isRestoring = false {
+        didSet { if oldValue, !isRestoring { restoreEndListeners.emit(()) } }
+    }
 
     /// Receives errors thrown by option hooks on a mutation's error path (`onError`, `onSettled`), which
     /// never replace the mutation's own error (D21). Default: none (the errors are dropped).
@@ -169,6 +176,9 @@ public final class QueryClient {
         merged.meta = options.meta ?? defaults.meta
         merged.queryKeyHashFn = options.queryKeyHashFn ?? defaults.queryKeyHashFn
         merged.notifyOnChangeProps = options.notifyOnChangeProps ?? defaults.notifyOnChangeProps
+        merged.persister = options.persister ?? defaults.persister.map(typedPersister)
+        // W5-04: a persister makes `offlineFirst` the default network mode.
+        if merged.networkMode == nil, merged.persister != nil { merged.networkMode = .offlineFirst }
         if merged.queryFn == nil, !options.isSkipped, options.fetchBehavior == nil, let anyFn = defaults.queryFn {
             merged.queryFn = { context in
                 let value = try await anyFn(context)
@@ -216,6 +226,14 @@ public final class QueryClient {
         } else if let queryFn = options.queryFn {
             fetchFn = { context in
                 try await queryFn(QueryFunctionContext(queryKey: context.queryKey, client: context.client, meta: context.meta))
+            }
+        }
+        if let persister = options.persister, let inner = fetchFn {
+            fetchFn = { context in
+                try await persister(
+                    { _ in try await inner(context) },
+                    QueryFunctionContext(queryKey: context.queryKey, client: context.client, meta: context.meta)
+                )
             }
         }
         let staleTime = options.staleTime ?? .zero
