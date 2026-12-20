@@ -1,0 +1,13 @@
+.DS_Store
+# Kotlin / Gradle
+kotlin/.gradle/
+kotlin/**/build/
+kotlin/local.properties
+kotlin/.kotlin/
+*.iml
+.idea/
+# Swift
+.build/
+.swiftpm/
+*.xcodeproj/xcuserdata/
+DerivedData/

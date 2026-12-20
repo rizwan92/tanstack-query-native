@@ -1,0 +1,150 @@
+import Foundation
+
+/// Whether a query has data.
+public enum QueryStatus: Sendable, Hashable {
+    /// No data yet.
+    case pending
+    /// Has data.
+    case success
+    /// The last fetch failed.
+    case error
+}
+
+/// Whether a query function is running.
+public enum FetchStatus: Sendable, Hashable {
+    /// The function is running.
+    case fetching
+    /// It wants to run but the device is offline.
+    case paused
+    /// Not fetching.
+    case idle
+}
+
+/// What the cache stores for one query.
+public struct QueryState<T: Sendable>: Sendable {
+    /// Last successful data; kept when a later fetch fails.
+    public var data: T?
+    /// Clock time (ms) of the last data write; 0 if none.
+    public var dataUpdatedAt: Int64 = 0
+    /// Last error; cleared by a successful fetch or a data write.
+    public var error: (any Error)?
+    /// Clock time (ms) of the last error; 0 if none.
+    public var errorUpdatedAt: Int64 = 0
+    /// Failed attempts in the current fetch.
+    public var failureCount: Int = 0
+    /// Error of the last failed attempt in the current fetch.
+    public var failureReason: (any Error)?
+    /// `pending`, `success` or `error`.
+    public var status: QueryStatus = .pending
+    /// `fetching`, `paused` or `idle`.
+    public var fetchStatus: FetchStatus = .idle
+    /// Set by `invalidateQueries`; cleared by a successful fetch or a data write.
+    public var isInvalidated: Bool = false
+    /// Infinite queries: the direction of the running fetch, or of the last failed fetch.
+    public var fetchDirection: FetchDirection?
+    /// Number of finished fetches (success or error).
+    public var fetchCount: Int = 0
+
+    /// Creates an empty (pending, idle) state.
+    public init() {}
+}
+
+/// What an observer sees: the query state, after `select` and `placeholderData`, plus derived flags.
+public struct QueryResult<T: Sendable>: Sendable {
+    /// The (selected) data, or the placeholder.
+    public let data: T?
+    /// Clock time (ms) of the last data write.
+    public let dataUpdatedAt: Int64
+    /// The last error.
+    public let error: (any Error)?
+    /// Clock time (ms) of the last error.
+    public let errorUpdatedAt: Int64
+    /// Failed attempts in the current fetch.
+    public let failureCount: Int
+    /// Error of the last failed attempt.
+    public let failureReason: (any Error)?
+    /// `pending`, `success` (also while showing placeholder data) or `error`.
+    public let status: QueryStatus
+    /// `fetching`, `paused` or `idle`.
+    public let fetchStatus: FetchStatus
+    /// True when `data` is placeholder data.
+    public let isPlaceholderData: Bool
+    /// True when the data is stale for this observer's `staleTime` (computed when the result was made).
+    public let isStale: Bool
+    /// True after at least one fetch finished.
+    public let isFetched: Bool
+    /// True after `invalidateQueries` until the next data write.
+    public let isInvalidated: Bool
+    /// Infinite queries: direction of the running (or last failed) page fetch.
+    public let fetchDirection: FetchDirection?
+    let refetchAction: (@MainActor @Sendable (Bool) async -> Void)?
+
+    init(
+        data: T?, dataUpdatedAt: Int64, error: (any Error)?, errorUpdatedAt: Int64,
+        failureCount: Int, failureReason: (any Error)?, status: QueryStatus, fetchStatus: FetchStatus,
+        isPlaceholderData: Bool, isStale: Bool, isFetched: Bool, isInvalidated: Bool,
+        fetchDirection: FetchDirection?, refetchAction: (@MainActor @Sendable (Bool) async -> Void)?
+    ) {
+        self.data = data
+        self.dataUpdatedAt = dataUpdatedAt
+        self.error = error
+        self.errorUpdatedAt = errorUpdatedAt
+        self.failureCount = failureCount
+        self.failureReason = failureReason
+        self.status = status
+        self.fetchStatus = fetchStatus
+        self.isPlaceholderData = isPlaceholderData
+        self.isStale = isStale
+        self.isFetched = isFetched
+        self.isInvalidated = isInvalidated
+        self.fetchDirection = fetchDirection
+        self.refetchAction = refetchAction
+    }
+
+    /// A pending, idle result with no data (what a view shows before it is attached).
+    public static var empty: QueryResult<T> {
+        QueryResult(
+            data: nil, dataUpdatedAt: 0, error: nil, errorUpdatedAt: 0, failureCount: 0, failureReason: nil,
+            status: .pending, fetchStatus: .idle, isPlaceholderData: false, isStale: true, isFetched: false,
+            isInvalidated: false, fetchDirection: nil, refetchAction: nil
+        )
+    }
+
+    /// `status == .pending`.
+    public var isPending: Bool { status == .pending }
+    /// `status == .success`.
+    public var isSuccess: Bool { status == .success }
+    /// `status == .error`.
+    public var isError: Bool { status == .error }
+    /// `fetchStatus == .fetching`.
+    public var isFetching: Bool { fetchStatus == .fetching }
+    /// `fetchStatus == .paused`.
+    public var isPaused: Bool { fetchStatus == .paused }
+    /// First load: `isPending && isFetching`.
+    public var isLoading: Bool { isPending && isFetching }
+    /// Background refetch: `isFetching && !isPending`.
+    public var isRefetching: Bool { isFetching && !isPending }
+
+    /// Fetches again. `cancelRefetch` (default true) cancels a running fetch first; false joins it.
+    @MainActor
+    public func refetch(cancelRefetch: Bool = true) async {
+        await refetchAction?(cancelRefetch)
+    }
+
+    /// Equality used for emission (B04): everything except `dataUpdatedAt` and the refetch action;
+    /// `data` compares with `==` when its runtime type is `Equatable`, otherwise always "changed".
+    func hasSameContent(as other: QueryResult<T>) -> Bool {
+        status == other.status
+            && fetchStatus == other.fetchStatus
+            && errorUpdatedAt == other.errorUpdatedAt
+            && (error == nil) == (other.error == nil)
+            && failureCount == other.failureCount
+            && (failureReason == nil) == (other.failureReason == nil)
+            && isPlaceholderData == other.isPlaceholderData
+            && isStale == other.isStale
+            && isFetched == other.isFetched
+            && isInvalidated == other.isInvalidated
+            && fetchDirection == other.fetchDirection
+            && dynamicEquals(data, other.data)
+    }
+}

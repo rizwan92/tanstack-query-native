@@ -1,0 +1,298 @@
+package querynative
+
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.coroutines.cancellation.CancellationException
+
+/** Life-cycle of a mutation. */
+public enum class MutationStatus {
+    /** Not started (or reset). */
+    Idle,
+
+    /** Running, or waiting (see [MutationState.isPaused]). */
+    Pending,
+
+    /** Finished with data. */
+    Success,
+
+    /** Finished with an error. */
+    Error,
+}
+
+/** Client-wide mutation defaults. Null = built-in default. */
+public data class MutationDefaults(
+    /** Retry policy; default no retry. */
+    val retry: RetryPolicy? = null,
+    /** Delay between retries. */
+    val retryDelay: RetryDelay? = null,
+    /** Network mode; default [NetworkMode.Online]. */
+    val networkMode: NetworkMode? = null,
+)
+
+/**
+ * Options for a mutation (SPEC §7). Hooks may suspend; `onMutate`'s return value is the `context` passed to
+ * the others. The function can be a trailing lambda: `MutationOptions<Todo, NewTodo, Unit> { api.add(it) }`.
+ */
+public data class MutationOptions<TData, TVariables, TContext>(
+    /** Optional key, for defaults and filters. */
+    val mutationKey: QueryKey? = null,
+    /** Runs before the function; returns the context (e.g. a snapshot for rollback). */
+    val onMutate: (suspend (variables: TVariables) -> TContext)? = null,
+    /** Runs after success. */
+    val onSuccess: (suspend (data: TData, variables: TVariables, context: TContext?) -> Unit)? = null,
+    /** Runs after failure. */
+    val onError: (suspend (error: Throwable, variables: TVariables, context: TContext?) -> Unit)? = null,
+    /** Runs after success or failure. */
+    val onSettled: (suspend (data: TData?, error: Throwable?, variables: TVariables, context: TContext?) -> Unit)? = null,
+    /** Retry policy; default no retry. */
+    val retry: RetryPolicy? = null,
+    /** Delay between retries. */
+    val retryDelay: RetryDelay? = null,
+    /** Network mode; default [NetworkMode.Online]. */
+    val networkMode: NetworkMode? = null,
+    /** Mutations with the same scope id run one at a time, in call order (B42). */
+    val scope: String? = null,
+    /** Performs the write. */
+    val mutationFn: (suspend (variables: TVariables) -> TData)? = null,
+) {
+    /** These options overridden by every non-null field of [other]. */
+    public fun mergedWith(other: MutationOptions<TData, TVariables, TContext>): MutationOptions<TData, TVariables, TContext> =
+        MutationOptions(
+            mutationKey = other.mutationKey ?: mutationKey,
+            onMutate = other.onMutate ?: onMutate,
+            onSuccess = other.onSuccess ?: onSuccess,
+            onError = other.onError ?: onError,
+            onSettled = other.onSettled ?: onSettled,
+            retry = other.retry ?: retry,
+            retryDelay = other.retryDelay ?: retryDelay,
+            networkMode = other.networkMode ?: networkMode,
+            scope = other.scope ?: scope,
+            mutationFn = other.mutationFn ?: mutationFn,
+        )
+}
+
+/** State of one mutation run (SPEC §7). */
+public data class MutationState<out TData, out TVariables, out TContext>(
+    /** Idle, pending, success or error. */
+    val status: MutationStatus = MutationStatus.Idle,
+    /** Result data. */
+    val data: TData? = null,
+    /** Error. */
+    val error: Throwable? = null,
+    /** Variables of the call. */
+    val variables: TVariables? = null,
+    /** Value returned by `onMutate`. */
+    val context: TContext? = null,
+    /** Failed attempts. */
+    val failureCount: Int = 0,
+    /** Error of the last failed attempt. */
+    val failureReason: Throwable? = null,
+    /** Waiting for the network or for its scope. */
+    val isPaused: Boolean = false,
+    /** Clock time (ms) of the call; 0 when idle. */
+    val submittedAt: Long = 0,
+) {
+    /** Not started. */
+    val isIdle: Boolean get() = status == MutationStatus.Idle
+
+    /** Running or waiting. */
+    val isPending: Boolean get() = status == MutationStatus.Pending
+
+    /** Finished with data. */
+    val isSuccess: Boolean get() = status == MutationStatus.Success
+
+    /** Finished with an error. */
+    val isError: Boolean get() = status == MutationStatus.Error
+}
+
+/** What a [MutationObserver] exposes. */
+public typealias MutationResult<TData, TVariables, TContext> = MutationState<TData, TVariables, TContext>
+
+/** One mutation run in the client's mutation cache. */
+public class Mutation<TData, TVariables, TContext> internal constructor(
+    private val client: QueryClient,
+    private val options: MutationOptions<TData, TVariables, TContext>,
+    private val variables: TVariables,
+    private val resumeTickAtStart: Long,
+    private val scopeTurn: CompletableDeferred<Unit>,
+) {
+    private val listeners = CopyOnWriteArrayList<() -> Unit>()
+    private val mutableState: MutableStateFlow<MutationState<TData, TVariables, TContext>>
+
+    /** Key from the options. */
+    public val mutationKey: QueryKey? get() = options.mutationKey
+
+    /** Current state. */
+    public val state: StateFlow<MutationState<TData, TVariables, TContext>>
+
+    init {
+        val networkMode = options.networkMode ?: NetworkMode.Online
+        mutableState = MutableStateFlow(
+            MutationState(
+                status = MutationStatus.Pending,
+                variables = variables,
+                isPaused = !scopeTurn.isCompleted || !client.canFetch(networkMode),
+                submittedAt = client.clock.now(),
+            ),
+        )
+        state = mutableState.asStateFlow()
+    }
+
+    internal fun addListener(listener: () -> Unit) {
+        listeners += listener
+    }
+
+    internal fun removeListener(listener: () -> Unit) {
+        listeners -= listener
+    }
+
+    private fun update(reducer: (MutationState<TData, TVariables, TContext>) -> MutationState<TData, TVariables, TContext>) {
+        mutableState.update(reducer)
+        listeners.forEach { it() }
+        client.notifyChange()
+    }
+
+    /** Runs hooks and the function (B38–B43); returns the data or throws. */
+    internal suspend fun execute(): TData {
+        val networkMode = options.networkMode ?: NetworkMode.Online
+        var context: TContext? = null
+        try {
+            options.onMutate?.let { onMutate ->
+                context = onMutate(variables)
+                update { it.copy(context = context) }
+            }
+            scopeTurn.await()
+            if (client.canFetch(networkMode)) update { it.copy(isPaused = false) }
+            val fn = options.mutationFn ?: throw IllegalStateException("No mutationFn: pass one or use setMutationDefaults")
+            val data = runWithRetry(
+                clock = client.clock,
+                retry = options.retry ?: RetryPolicy.Never,
+                retryDelay = options.retryDelay ?: RetryDelay.Exponential,
+                canRun = { client.canFetch(networkMode) },
+                awaitContinue = { client.awaitMutationContinue(resumeTickAtStart) },
+                onPause = { update { it.copy(isPaused = true) } },
+                onContinue = { update { it.copy(isPaused = false) } },
+                onFail = { count, error -> update { it.copy(failureCount = count, failureReason = error) } },
+            ) { fn(variables) }
+            options.onSuccess?.invoke(data, variables, context)
+            options.onSettled?.invoke(data, null, variables, context)
+            update {
+                it.copy(
+                    status = MutationStatus.Success,
+                    data = data,
+                    error = null,
+                    failureCount = 0,
+                    failureReason = null,
+                    isPaused = false,
+                )
+            }
+            return data
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Throwable) {
+            try {
+                options.onError?.invoke(e, variables, context)
+                options.onSettled?.invoke(null, e, variables, context)
+            } finally {
+                update { it.copy(status = MutationStatus.Error, error = e, isPaused = false) }
+            }
+            throw e
+        } finally {
+            client.finishMutation(this, options.scope, scopeTurn)
+        }
+    }
+}
+
+/**
+ * Runs mutations and exposes the state of the latest call. [mutate] is fire-and-forget (errors only reported);
+ * [mutateAsync] returns or throws. Mutations run in the client scope: leaving the caller does not cancel them.
+ */
+public class MutationObserver<TData, TVariables, TContext>(
+    private val client: QueryClient,
+    options: MutationOptions<TData, TVariables, TContext>,
+) {
+    private val lock = Any()
+    private var options = options
+    private var current: Mutation<TData, TVariables, TContext>? = null
+    private val listener: () -> Unit = { sync() }
+    private val mutableState = MutableStateFlow(MutationState<TData, TVariables, TContext>())
+
+    /** State of the latest call; `Idle` before the first call and after [reset]. */
+    public val state: StateFlow<MutationResult<TData, TVariables, TContext>> = mutableState.asStateFlow()
+
+    /** Replaces the options for later calls. */
+    public fun setOptions(options: MutationOptions<TData, TVariables, TContext>) {
+        synchronized(lock) { this.options = options }
+    }
+
+    private fun sync() {
+        synchronized(lock) {
+            val m = current ?: return
+            mutableState.value = m.state.value
+        }
+    }
+
+    private fun start(variables: TVariables): Mutation<TData, TVariables, TContext> {
+        val opts = synchronized(lock) { options }
+        val mutation = client.buildMutation(opts, variables)
+        synchronized(lock) {
+            current?.removeListener(listener)
+            current = mutation
+            mutation.addListener(listener)
+        }
+        sync()
+        return mutation
+    }
+
+    private fun isLatest(mutation: Mutation<*, *, *>) = synchronized(lock) { current === mutation }
+
+    /**
+     * Runs the mutation without waiting. Per-call hooks run after the option hooks, and only if this is still
+     * the latest call of this observer (B44).
+     */
+    public fun mutate(
+        variables: TVariables,
+        onSuccess: (suspend (data: TData, variables: TVariables, context: TContext?) -> Unit)? = null,
+        onError: (suspend (error: Throwable, variables: TVariables, context: TContext?) -> Unit)? = null,
+        onSettled: (suspend (data: TData?, error: Throwable?, variables: TVariables, context: TContext?) -> Unit)? = null,
+    ) {
+        val mutation = start(variables)
+        client.scope.launch {
+            val outcome = runCatching { mutation.execute() }
+            val error = outcome.exceptionOrNull()
+            if (error is CancellationException) throw error
+            if (!isLatest(mutation)) return@launch
+            val context = mutation.state.value.context
+            if (error == null) {
+                @Suppress("UNCHECKED_CAST")
+                val data = outcome.getOrNull() as TData
+                onSuccess?.invoke(data, variables, context)
+                onSettled?.invoke(data, null, variables, context)
+            } else {
+                onError?.invoke(error, variables, context)
+                onSettled?.invoke(null, error, variables, context)
+            }
+        }
+    }
+
+    /** Runs the mutation and returns its data, or throws its error. */
+    public suspend fun mutateAsync(variables: TVariables): TData {
+        val mutation = start(variables)
+        return client.scope.async { mutation.execute() }.await()
+    }
+
+    /** Back to `Idle`; clears data and error (B46). A running call continues but is no longer shown. */
+    public fun reset() {
+        synchronized(lock) {
+            current?.removeListener(listener)
+            current = null
+            mutableState.value = MutationState()
+        }
+    }
+}

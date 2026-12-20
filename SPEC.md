@@ -1,0 +1,202 @@
+# tanstack-query-native — specification (v0.1)
+
+One behaviour, two native libraries: **Kotlin** (`kotlin/`) and **Swift** (`Package.swift`, `swift/`).
+Both follow this file. API names are the same on both sides, written in each language's style.
+Every numbered behaviour (`B01`…) has a unit test with that id in its name on **both** sides
+(Kotlin `fun B01_sameKeySharesOneEntry()`, Swift `func test_B01_sameKeySharesOneEntry()`).
+That shared list is the conformance suite: a change to behaviour changes this file first.
+
+The mental model comes from [TanStack Query](https://tanstack.com/query) (MIT). No TanStack source
+is copied; this is a clean re-implementation from the documented behaviour.
+
+## 0. Principles
+
+- **Server state, not app state.** The library owns a cache of data that lives on a server: fetching,
+  caching, sharing, refetching, cancelling, writing (mutations) and invalidating it.
+- **Bring your own fetch.** A query function is any `suspend` (Kotlin) / `async throws` (Swift)
+  function. Retrofit, Ktor, OkHttp, URLSession, Alamofire, GraphQL, a database: all work.
+- **No architecture required.** The core has no UI, Android or SwiftUI code. Adapters are thin:
+  `query-compose` (Jetpack Compose) and `QueryNativeSwiftUI` (SwiftUI). MVVM, MVI, TCA, Clean,
+  VIPER or no pattern at all can use the core directly.
+- **Reactive.** Every entry is observable. When any code writes an entry (fetch, `setQueryData`,
+  mutation, invalidation), every observer of that key gets the new state.
+- **Testable.** Time is injected (`QueryClock`), focus and network are injected
+  (`FocusManager`, `OnlineManager`). Tests never sleep in real time.
+
+## 1. Words
+
+| Word | Meaning |
+|---|---|
+| Query | A cached entry for one key: its data, error and status. |
+| Query key | A list of parts that names one entry, e.g. `["activity", 42]`. |
+| Query function | The function that fetches the data for a key. |
+| Observer | Something watching one query (a screen, a ViewModel, a test). |
+| Active query | A query with at least one observer. |
+| Inactive query | A query with no observers; it is removed after `gcTime`. |
+| Stale | Data older than `staleTime`, or invalidated. Stale data is still shown; it is refetched on the next trigger. |
+| Mutation | A write to the server (POST/PUT/PATCH/DELETE) with life-cycle hooks. |
+| Invalidate | Mark matching queries stale and refetch the active ones. |
+
+## 2. Query key
+
+- A key is an ordered list of parts. Allowed parts: string, integer, double, boolean, null, a list of
+  parts, a map of string to parts. Kotlin: `QueryKey(vararg parts: Any?)` / `queryKeyOf(...)`;
+  Swift: `QueryKey` (`Hashable`, `Sendable`, `ExpressibleByArrayLiteral`) of `QueryKeyPart`.
+- Two keys are equal when their parts are equal. Map parts compare by content, key order does not matter.
+- **Prefix match:** `["activity"]` matches `["activity"]`, `["activity", 42]`, `["activity", 42, "photos"]`.
+  `exact = true` matches only the equal key.
+
+## 3. Query state
+
+Stored per query:
+
+| Field | Meaning |
+|---|---|
+| `data` | Last successful data, or null/nil. Kept when a later fetch fails. |
+| `dataUpdatedAt` | Clock time (ms) of the last data write; 0 if none. |
+| `error` | Last error, or null/nil. Cleared by a successful fetch or `setQueryData`. |
+| `errorUpdatedAt` | Clock time (ms) of the last error; 0 if none. |
+| `failureCount` | Failed attempts in the current fetch (reset to 0 when a fetch starts and on success). |
+| `failureReason` | Error of the last failed attempt in the current fetch. |
+| `status` | `pending` (no data yet), `success`, `error`. |
+| `fetchStatus` | `fetching`, `paused` (wants to fetch but offline), `idle`. |
+| `isInvalidated` | Set by `invalidateQueries`; cleared by a successful fetch or a data write. |
+
+Result seen by an observer (`QueryResult`) adds derived flags:
+`isPending`, `isSuccess`, `isError`, `isFetching`, `isPaused`,
+`isLoading = isPending && isFetching`, `isRefetching = isFetching && !isPending`,
+`isStale`, `isPlaceholderData`, `isFetched` (at least one fetch finished), plus `refetch()`.
+
+`status` and `fetchStatus` are independent: `success` + `fetching` is a background refetch;
+`pending` + `paused` is a first load waiting for the network.
+
+## 4. Query options
+
+| Option | Default | Meaning |
+|---|---|---|
+| `queryKey` | required | The key. |
+| `queryFn` | required (or from defaults) | `(QueryFunctionContext) -> T`. Context has `queryKey`, and for infinite queries `pageParam` and `direction`. Cancellation is the platform's own (coroutine `Job` / `Task`). |
+| `staleTime` | 0 | Data younger than this is fresh: triggers do not refetch it. `Infinite` = never stale by time. |
+| `gcTime` | 5 min | How long an inactive query stays in the cache. `Infinite` = never removed. |
+| `enabled` | true | false: never fetches automatically; `refetch()` still works. |
+| `retry` | 3 | Number of retries, or a predicate `(failureCount, error) -> Bool`. 0 = no retry. |
+| `retryDelay` | `min(1000 * 2^attempt, 30000)` ms | Delay before retry `attempt` (0-based), or a function. |
+| `refetchOnMount` | true | `true`: refetch if stale when an observer subscribes. `always`: always refetch. `false`: never. |
+| `refetchOnFocus` | true | Same three values, when the app comes to the foreground. |
+| `refetchOnReconnect` | true | Same three values, when the network comes back. |
+| `refetchInterval` | off | Poll every N ms while the query has observers. |
+| `initialData` | none | Put into the cache as real data if the query has none (counts as success). With `initialDataUpdatedAt` its age. |
+| `placeholderData` | none | Shown to the observer while pending; never written to the cache. `isPlaceholderData = true`. A function form receives the previous data of this observer (keep-previous-data). |
+| `select` | identity | Observer-level transform of `data`. The cache keeps the raw data. |
+| `networkMode` | `online` | `online`: if offline, fetches pause (`fetchStatus = paused`) and continue on reconnect. `always`: ignore the network state. |
+
+`setQueryDefaults(prefixKey, options)` sets defaults (including `queryFn`) for every query whose key
+starts with `prefixKey`. Precedence: client defaults < matching query defaults (in registration order) < options passed to the call.
+
+## 5. Query behaviours
+
+**Cache and sharing**
+- B01 Same key shares one entry: two observers of an equal key see one query and one fetch.
+- B02 Deduplication: while a fetch for a key runs, another fetch request for that key joins it (same result), it does not start a second function call.
+- B03 Every write to a query (fetch result, error, `setQueryData`, invalidation, reset, removal) is delivered to all observers of that key.
+- B04 Observers are notified only when their result changes (structural equality); equal data does not emit again.
+
+**Fetch, status and staleness**
+- B05 First observer of an empty query: `pending` + `fetching` (`isLoading`), then `success` with data, `fetchStatus = idle`.
+- B06 Error with no data: `status = error`, `error` set, `data` null. Error after data: data kept, `status = error`, `error` set.
+- B07 Retry: a failing function is retried `retry` times with `retryDelay`; `failureCount`/`failureReason` update after each failed attempt; the error is surfaced only after the last attempt.
+- B08 Staleness: data is stale when `now - dataUpdatedAt >= staleTime` or `isInvalidated`. With `staleTime = Infinite` only invalidation makes it stale.
+- B09 Refetch on mount: a new observer refetches stale data (`refetchOnMount = true`), always (`always`), never (`false`). Fresh data is not refetched.
+- B10 Refetch on focus and reconnect follow the same rule, for active queries only.
+- B11 `enabled = false` never fetches by itself; `refetch()` fetches.
+- B12 `refetchInterval` polls while the query has at least one observer and stops when it has none.
+- B13 Background refetch keeps showing the old data (`isRefetching = true`), then swaps to the new data.
+
+**Lifetime and cancellation**
+- B14 Garbage collection: when the last observer leaves, the query is removed after `gcTime`. A new observer before then keeps it (and cancels the timer).
+- B15 Leaving does not cancel: when the last observer leaves during a fetch, the fetch finishes and its result is cached.
+- B16 `cancelQueries(filter)` cancels running fetches. A query that had data returns to its previous state (data kept, `fetchStatus = idle`, no error). A query with no data returns to `pending` + `idle`. Cancellation is never reported as an error.
+- B17 A refetch with `cancelRefetch = true` (the default for `refetch()` and invalidation) cancels a running fetch and starts a new one; with `false` it joins the running fetch.
+
+**Network**
+- B18 `networkMode = online` and offline: a fetch does not start; `fetchStatus = paused`. On reconnect it starts. A fetch that fails while offline pauses its retries and continues on reconnect.
+
+**Options on the observer**
+- B19 `initialData` fills an empty query as success data; it is not refetched while fresh by `initialDataUpdatedAt` + `staleTime`.
+- B20 `placeholderData` is shown while pending with `isPlaceholderData = true`; the cache is not written; the function form receives the observer's previous data (keep previous data while the key changes).
+- B21 `select` transforms data per observer; two observers of one key with different `select` share one fetch.
+- B22 Changing an observer's options to a new key moves it to that query (subscribe new, unsubscribe old) and applies the mount rule.
+- B23 `setQueryDefaults` gives defaults by key prefix, including `queryFn`.
+
+**Client methods**
+- B24 `getQueryData(key)` returns the cached data or null/nil without fetching.
+- B25 `setQueryData(key, updater)` writes data now (creates the query if missing), sets `status = success`, `dataUpdatedAt = now`, clears `isInvalidated` and `error`; the updater gets the old data; returning null/nil leaves the query unchanged.
+- B26 `fetchQuery(options)` returns cached data if fresh, else fetches (deduplicated) and returns the result or throws. `prefetchQuery` is the same but never throws and returns nothing. `ensureQueryData` returns cached data if any (fresh or not), else fetches.
+- B27 `invalidateQueries(filter)` marks matching queries invalidated and refetches the matching **active** ones (`refetchType`: `active` default, `inactive`, `all`, `none`). It returns/suspends until those refetches finish.
+- B28 `refetchQueries(filter)` refetches matching queries (active by default) without marking them invalidated.
+- B29 `removeQueries(filter)` removes matching queries from the cache (observers then see a fresh `pending` query on their next read/subscription).
+- B30 `resetQueries(filter)` puts matching queries back to their initial state (initialData or pending) and refetches the active ones.
+- B31 Filters: `queryKey` (prefix by default), `exact`, `type` (`active`, `inactive`, `all`), `stale` (true/false), `predicate(query)`. All given conditions must hold.
+- B32 `isFetching(filter)` and `isMutating(filter)` return counts and are observable.
+
+## 6. Infinite queries
+
+Options add: `initialPageParam`, `getNextPageParam(lastPage, allPages, lastPageParam, allPageParams) -> param?`,
+optional `getPreviousPageParam(firstPage, allPages, firstPageParam, allPageParams) -> param?`, optional `maxPages`.
+Data is `InfiniteData(pages, pageParams)`. Result adds `fetchNextPage()`, `fetchPreviousPage()`,
+`hasNextPage`, `hasPreviousPage`, `isFetchingNextPage`, `isFetchingPreviousPage`,
+`isFetchNextPageError`, `isFetchPreviousPageError`.
+
+- B33 First fetch loads one page with `initialPageParam`.
+- B34 `fetchNextPage()` appends the page fetched with `getNextPageParam(...)`; `hasNextPage` is false when it returns null/nil; `fetchPreviousPage()` prepends.
+- B35 A refetch (stale, invalidation, `refetch()`) refetches every loaded page in order, starting from the first param and recomputing each next param from the fresh pages; it stops early if a next param becomes null/nil.
+- B36 `maxPages` keeps at most that many pages; fetching beyond drops pages from the other end.
+- B37 `fetchNextPage()` while a fetch is already running is ignored (no duplicate page).
+
+## 7. Mutations
+
+Options: `mutationFn(variables) -> TData`, `mutationKey` (optional), `onMutate(variables) -> context`,
+`onSuccess(data, variables, context)`, `onError(error, variables, context)`,
+`onSettled(data?, error?, variables, context)`, `retry` (default **0**), `retryDelay`, `networkMode` (default `online`),
+`scope` (id string, optional). Hooks may be `suspend` / `async`.
+
+State: `status` (`idle`, `pending`, `success`, `error`), `data`, `error`, `variables`, `context`,
+`failureCount`, `failureReason`, `isPaused`, `submittedAt`. Observer gives `mutate(variables, callbacks?)`
+(fire and forget, errors only reported), `mutateAsync(variables)` (returns or throws) and `reset()`.
+
+- B38 Order: `onMutate` → function → `onSuccess` or `onError` → `onSettled`, option hooks first, then the per-call hooks passed to `mutate`. The value returned by `onMutate` is passed as `context` to the others (optimistic update + rollback).
+- B39 `onMutate` can write the cache with `setQueryData` before the request; `onError` can restore it from `context`; observers see each write (B03).
+- B40 A hook that awaits `invalidateQueries` delays the mutation's `success` until the refetch finishes.
+- B41 Mutations are not deduplicated: two `mutate` calls run two functions.
+- B42 Mutations with the same `scope` id run one at a time, in call order; others wait (`isPaused = true` while waiting). No scope = run in parallel.
+- B43 Offline with `networkMode = online`: the mutation waits paused (`isPaused = true`, `status = pending`) and runs on reconnect. `resumePausedMutations()` runs them now.
+- B44 Per-call callbacks of `mutate` run only for the latest call of that observer; option hooks run for every call.
+- B45 `setMutationDefaults(mutationKey, options)` gives defaults by mutation key prefix.
+- B46 `reset()` puts the observer back to `idle` and clears its data and error.
+
+## 8. Client, managers and clock
+
+- `QueryClient(defaultOptions, clock, focusManager, onlineManager, scope?)`. One client per app is the normal use.
+- `FocusManager`: `isFocused`, `setFocused(Bool)`, observable. Core default: always focused.
+  Adapters wire the platform: Android `ProcessLifecycleOwner`; iOS `UIApplication` / `scenePhase`.
+- `OnlineManager`: `isOnline`, `setOnline(Bool)`, observable. Core default: always online.
+  Adapters wire the platform: Android `ConnectivityManager`; iOS `NWPathMonitor`.
+- `QueryClock`: `now()` in ms and `sleep(ms)`. Tests use a manual test clock.
+- `clear()` removes every query and mutation.
+- `mount()` / `unmount()` start and stop listening to the managers.
+
+## 9. Threading
+
+- **Kotlin:** the client is safe to call from any thread. Cache state lives in `StateFlow`s and is
+  updated atomically; timers and fetches run in the client's `CoroutineScope` (default
+  `SupervisorJob() + Dispatchers.Default`); observers collect a `Flow<QueryResult<T>>` that subscribes on
+  collection and unsubscribes on cancellation. The query function runs in the caller's chosen context
+  (`withContext` inside the function if needed).
+- **Swift:** `QueryClient`, `Query` and observers are `@MainActor` (state is read by UI). Query and
+  mutation functions are `@Sendable async throws` and run off the main actor. Data types are `Sendable`.
+  Strict concurrency (Swift 6 language mode) with no warnings.
+
+## 10. Not in v0.1 (planned)
+
+Persistence (`dehydrate`/`hydrate`, persisted paused mutations), `useQueries`/combine, suspense-style
+APIs, devtools, query cancellation on unsubscribe (opt-in), structural sharing of partial objects.
