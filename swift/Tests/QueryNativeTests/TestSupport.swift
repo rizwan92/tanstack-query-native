@@ -149,12 +149,14 @@ func recordResults<Raw, Data>(_ observer: QueryObserver<Raw, Data>) -> (Recorder
     return (recorder, subscription)
 }
 
-/// Waits until `count` tasks sleep on the clock (query functions run off the main actor).
+/// Waits until `count` tasks sleep on the clock for work: query functions' own sleeps, retry delays and refetch
+/// intervals (query functions run off the main actor). Gc, stale and throttled-save timers are not counted, so
+/// a gc timer cannot satisfy the wait before the query function is really asleep.
 @MainActor
 func waitForSleepers(
     _ clock: ManualQueryClock, _ count: Int, file: StaticString = #filePath, line: UInt = #line
 ) async {
-    await waitUntil("\(count) sleepers", file: file, line: line) { clock.sleeperCount >= count }
+    await waitUntil("\(count) sleepers", file: file, line: line) { clock.workSleeperCount >= count }
 }
 
 /// Counts notifications of a query cache.

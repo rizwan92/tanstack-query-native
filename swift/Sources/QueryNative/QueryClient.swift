@@ -225,14 +225,18 @@ public final class QueryClient {
             fetchFn = behavior
         } else if let queryFn = options.queryFn {
             fetchFn = { context in
-                try await queryFn(QueryFunctionContext(queryKey: context.queryKey, client: context.client, meta: context.meta))
+                try await queryFn(QueryFunctionContext(
+                    queryKey: context.queryKey, client: context.client, meta: context.meta, queryHash: context.queryHash
+                ))
             }
         }
         if let persister = options.persister, let inner = fetchFn {
             fetchFn = { context in
                 try await persister(
                     { _ in try await inner(context) },
-                    QueryFunctionContext(queryKey: context.queryKey, client: context.client, meta: context.meta)
+                    QueryFunctionContext(
+                    queryKey: context.queryKey, client: context.client, meta: context.meta, queryHash: context.queryHash
+                )
                 )
             }
         }

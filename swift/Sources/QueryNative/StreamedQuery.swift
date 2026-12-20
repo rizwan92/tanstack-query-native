@@ -70,7 +70,8 @@ private struct StreamStart<Data: Sendable>: Sendable {
     static func begin(context: QueryFunctionContext, refetchMode: StreamRefetchMode) throws -> StreamStart {
         // W6-04: no stream starts once the fetch was cancelled (for example during a delay before it).
         try Task.checkCancellation()
-        let query = context.client.queryCache.query(context.queryKey, as: Data.self)
+        // The fetching query's own hash: a query whose options set `queryKeyHashFn` is found too.
+        let query = context.client.queryCache.find(queryHash: context.queryHash) as? CachedQuery<Data>
         // A query with data, or one that failed before, is refetching.
         let isRefetch = query.map { $0.state.data != nil || $0.state.status == .error } ?? false
         if isRefetch, refetchMode == .reset { query?.resetDataForStream() }

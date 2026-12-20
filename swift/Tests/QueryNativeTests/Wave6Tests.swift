@@ -190,4 +190,42 @@ final class Wave6Tests: XCTestCase {
         XCTAssertEqual(result.data, [1])
         subscription.cancel()
     }
+
+    /// The stream finds its cache entry by the query's own hash: a query whose options set `queryKeyHashFn`
+    /// (not the client defaults) still gets every chunk written while it fetches.
+    func test_W6_01_streamWritesPerChunkWithQueryOwnKeyHashFn() async {
+        let env = TestEnv()
+        let source = StreamTestSource<Int>()
+        var options = QueryOptions<[Int]>(
+            queryKey: ["stream", 1], queryFn: streamedQuery(streamFn: { _ in source.make() })
+        )
+        options.queryKeyHashFn = { _ in "custom-stream-hash" }
+        let observer = QueryObserver(client: env.client, options: options)
+        let subscription = observer.subscribe()
+        XCTAssertNotNil(env.client.queryCache.find(queryHash: "custom-stream-hash"))
+        await waitUntil { source.calls == 1 }
+        source.latest?.yield(1)
+        await waitUntil { observer.result.data == [1] }
+        assertStreamResult(observer.result, .success, .fetching, [1])
+        source.latest?.yield(2)
+        await waitUntil { observer.result.data == [1, 2] }
+        assertStreamResult(observer.result, .success, .fetching, [1, 2])
+        source.latest?.finish()
+        await waitUntil { observer.result.fetchStatus == .idle }
+        assertStreamResult(observer.result, .success, .idle, [1, 2])
+        subscription.cancel()
+    }
+
+    /// The query function context carries the hash of the query being fetched.
+    func test_W6_01_contextCarriesQueryOwnHash() async throws {
+        let env = TestEnv()
+        let seen = Box<String?>(nil)
+        var options = QueryOptions<String>(queryKey: ["k"], queryFn: { context in
+            seen.value = context.queryHash
+            return "data"
+        })
+        options.queryKeyHashFn = { _ in "own-hash" }
+        _ = try await env.client.fetchQuery(options)
+        XCTAssertEqual(seen.value, "own-hash")
+    }
 }

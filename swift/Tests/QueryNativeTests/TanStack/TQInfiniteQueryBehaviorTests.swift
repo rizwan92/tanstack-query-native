@@ -122,7 +122,7 @@ final class TQInfiniteQueryBehaviorTests: XCTestCase {
                 done.value = true
             }
             for _ in 0..<100 {
-                await waitUntil { done.value || clock.sleeperCount > 0 }
+                await waitUntil { done.value || clock.workSleeperCount > 0 }
                 if done.value { break }
                 await env.advance(10)
             }

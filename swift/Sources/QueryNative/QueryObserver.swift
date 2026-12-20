@@ -290,7 +290,7 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
               let ms = query.timeUntilStale(staleTime: resolved.staleTime(query)) else { return }
         let clock = client.clock
         staleTask = Task { [weak self] in
-            do { try await clock.sleep(milliseconds: ms + 1) } catch { return }
+            do { try await clock.sleepHousekeeping(milliseconds: ms + 1) } catch { return }
             guard let self else { return }
             self.staleTask = nil
             self.updateResult()

@@ -41,7 +41,7 @@ final class TQMutationCacheWave3Tests: XCTestCase {
             onMutate: { _, _ in "result" }
         ))
         let run = Task { try await mutation.execute("vars") }
-        await waitForSleepers(clock, 2)
+        await waitForSleepers(clock, 1)
         await env.advance(10)
         _ = try? await run.value
         let id = ObjectIdentifier(env.client.mutationCache.getAll()[0])
@@ -111,7 +111,7 @@ final class TQMutationCacheWave3Tests: XCTestCase {
             mutationKey: ["k"], mutationFn: sleepThen(clock, 10, 5), onMutate: { _, _ in "result" }
         ))
         let run = Task { try await mutation.execute("vars") }
-        await waitForSleepers(clock, 2)
+        await waitForSleepers(clock, 1)
         await env.advance(10)
         _ = try? await run.value
         let id = ObjectIdentifier(env.client.mutationCache.getAll()[0])
@@ -248,7 +248,7 @@ final class TQMutationCacheWave3Tests: XCTestCase {
             gcTime: 10
         ))
         let run = Task { try await mutation.execute(1) }
-        await waitForSleepers(clock, 2)
+        await waitForSleepers(clock, 1)
         await env.advance(10)
         _ = try? await run.value
         XCTAssertEqual(env.client.mutationCache.getAll().count, 1)

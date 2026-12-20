@@ -102,12 +102,22 @@ public struct QueryFunctionContext: Sendable {
     public let client: QueryClient
     /// The query's `meta`.
     public let meta: QueryMeta?
+    /// The cache hash of the query being fetched, from its own `queryKeyHashFn` (or the defaults'). Find the
+    /// query with `client.queryCache.find(queryHash:)`.
+    public let queryHash: String
 
-    /// Creates a context.
-    public init(queryKey: QueryKey, client: QueryClient, meta: QueryMeta? = nil) {
+    /// Creates a context for the query cached under `queryHash`.
+    public init(queryKey: QueryKey, client: QueryClient, meta: QueryMeta? = nil, queryHash: String) {
         self.queryKey = queryKey
         self.client = client
         self.meta = meta
+        self.queryHash = queryHash
+    }
+
+    /// Creates a context; the hash is the client's hash of `queryKey` (its `queryKeyHashFn` defaults).
+    @MainActor
+    public init(queryKey: QueryKey, client: QueryClient, meta: QueryMeta? = nil) {
+        self.init(queryKey: queryKey, client: client, meta: meta, queryHash: client.queryHash(for: queryKey))
     }
 }
 
@@ -450,6 +460,7 @@ public struct QueryDefaults: Sendable {
 /// Internal: what a fetch hands to the fetch function (plain or infinite behaviour).
 struct FetchContext<T: Sendable>: Sendable {
     let queryKey: QueryKey
+    let queryHash: String
     let client: QueryClient
     let meta: QueryMeta?
     let data: T?

@@ -217,7 +217,7 @@ final class TQQueryObserverTests: XCTestCase {
         let subscription = observer.subscribe()
         await waitForSleepers(env.clock, 1)
         await env.advance(50)
-        await waitUntil { counter.value == 2 && env.clock.sleeperCount == 1 }
+        await waitUntil { counter.value == 2 && env.clock.workSleeperCount == 1 }
         subscription.cancel()
         await env.advance(50)
         await settle()

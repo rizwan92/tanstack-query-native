@@ -607,7 +607,7 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
         guard !isRemoved, observers.isEmpty, let ms = resolved.gcTime.milliseconds else { return }
         let clock = self.clock
         gcTask = Task { [weak self] in
-            do { try await clock.sleep(milliseconds: ms) } catch { return }
+            do { try await clock.sleepHousekeeping(milliseconds: ms) } catch { return }
             guard let self else { return }
             self.gcTask = nil
             guard self.observers.isEmpty, self.state.status != .pending else { return }

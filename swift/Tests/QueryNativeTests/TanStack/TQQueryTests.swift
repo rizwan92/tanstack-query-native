@@ -40,7 +40,7 @@ final class TQQueryTests: XCTestCase {
                 gcTime: 200, retry: 1, retryDelay: 100
             ))
         }
-        await waitForSleepers(env.clock, 2)
+        await waitForSleepers(env.clock, 1)
         await client.cancelQueries(["k"])
         _ = try? await initial.value
         await env.advance(250)
@@ -295,7 +295,7 @@ final class TQQueryTests: XCTestCase {
         }
         await waitUntil { client.getQueryState(["k"], as: String.self)?.fetchStatus == .fetching }
         XCTAssertEqual(client.getQueryState(["k"], as: String.self)?.status, .error)
-        await waitForSleepers(clock, 2)
+        await waitForSleepers(clock, 1)
         await env.advance(10)
         _ = try? await third.value
         XCTAssertEqual(client.getQueryState(["k"], as: String.self)?.status, .error)
@@ -462,7 +462,7 @@ final class TQQueryTests: XCTestCase {
         await waitForSleepers(clock, 1)
         await env.advance(5)
         let secondInvalidation = Task { await client.invalidateQueries(["k"]) }
-        await waitUntil { calls.value == 3 && clock.sleeperCount == 1 }
+        await waitUntil { calls.value == 3 && clock.workSleeperCount == 1 }
         await env.advance(5)
         subscription.cancel()
         await env.advance(5)

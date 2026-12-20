@@ -57,6 +57,22 @@ public protocol QueryClock: Sendable {
     nonisolated(nonsending) func sleep(milliseconds: Int64) async throws
 }
 
+/// Marks the library's housekeeping timers (gc, the stale timer, a persister's throttled save), so a
+/// `ManualQueryClock` can tell them from sleeps that hold up work: a query function's own sleeps, retry
+/// delays and refetch intervals.
+enum ClockSleepTag {
+    @TaskLocal static var isHousekeeping = false
+}
+
+extension QueryClock {
+    /// Sleeps as a housekeeping timer (see `ClockSleepTag`).
+    nonisolated(nonsending) func sleepHousekeeping(milliseconds: Int64) async throws {
+        try await ClockSleepTag.$isHousekeeping.withValue(true) {
+            try await sleep(milliseconds: milliseconds)
+        }
+    }
+}
+
 /// The real clock: `Date()` for `now()` and `Task.sleep` for `sleep`.
 public struct SystemQueryClock: QueryClock {
     /// Creates the system clock.
@@ -75,6 +91,7 @@ public struct SystemQueryClock: QueryClock {
 public final class ManualQueryClock: QueryClock, @unchecked Sendable {
     private struct Sleeper {
         let wakeAt: Int64
+        let isHousekeeping: Bool
         let continuation: CheckedContinuation<Void, any Error>
     }
 
@@ -94,15 +111,23 @@ public final class ManualQueryClock: QueryClock, @unchecked Sendable {
         lock.withLock { current }
     }
 
-    /// Number of tasks sleeping on this clock.
+    /// Number of tasks sleeping on this clock, housekeeping timers (gc, stale, throttled saves) included.
     public var sleeperCount: Int {
         lock.withLock { sleepers.count }
+    }
+
+    /// Number of tasks sleeping on this clock for work: query and mutation functions' own sleeps, retry delays
+    /// and refetch intervals. The library's housekeeping timers (gc, the stale timer, a persister's throttled
+    /// save) are left out, so a test can wait for a query function to be really asleep.
+    public var workSleeperCount: Int {
+        lock.withLock { sleepers.values.count { !$0.isHousekeeping } }
     }
 
     /// Suspends until the clock is advanced past `now() + milliseconds`.
     public nonisolated(nonsending) func sleep(milliseconds: Int64) async throws {
         try Task.checkCancellation()
         if milliseconds <= 0 { return }
+        let isHousekeeping = ClockSleepTag.isHousekeeping
         let id: Int = lock.withLock {
             nextID += 1
             return nextID
@@ -111,7 +136,9 @@ public final class ManualQueryClock: QueryClock, @unchecked Sendable {
             try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, any Error>) in
                 let cancelled: Bool = lock.withLock {
                     if cancelledEarly.remove(id) != nil { return true }
-                    sleepers[id] = Sleeper(wakeAt: current + milliseconds, continuation: continuation)
+                    sleepers[id] = Sleeper(
+                        wakeAt: current + milliseconds, isHousekeeping: isHousekeeping, continuation: continuation
+                    )
                     return false
                 }
                 if cancelled { continuation.resume(throwing: CancellationError()) }
