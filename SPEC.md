@@ -271,7 +271,44 @@ reason is given.
 - D34 **Kept native difference:** an observer whose query was removed and collected attaches to the entry
   now in the cache and applies the mount rule (TanStack can reuse the dead instance and skip the fetch).
 
-## 11. Not in v0.1 (planned)
+## 12. Wave 2: options (TanStack parity)
+
+Same names on both platforms (Kotlin style / Swift style). Each item gets a `W2_xx` test on both
+platforms, and every TanStack row that needed it is ported (`TQ_<file>_<row>_…`).
+
+- W2-01 **`staleTime`** is a duration, `static`, or a function of the query returning a duration.
+  `static` = never stale, even after `invalidateQueries`; `refetchQueries` skips it; a static query with
+  no data or with an error still fetches. `Infinite` stays "stale only by invalidation".
+- W2-02 **Function options.** `enabled`, `refetchOnMount`, `refetchOnFocus`, `refetchOnReconnect`,
+  `refetchInterval`, `initialData`, `initialDataUpdatedAt` accept a value or a function of the query.
+  Functions are evaluated each time the option is checked (`initialData` once, when it is used).
+- W2-03 **`skipToken`** (Kotlin `skipToken` object, Swift `.skip`) as the query function: the query never
+  fetches by itself, nor on invalidate/reset/refetch; `fetchQuery` returns cached data or fails with
+  `missingQueryFunction`.
+- W2-04 **`select` errors and memoisation.** A throwing `select` makes the observer result `error`
+  (status `error`, the last good selected data kept); it recovers when select or data changes.
+  `select` re-runs only when the data or the select function changed.
+- W2-05 **`throwOnError`** option (Boolean or `(error, query) -> Boolean`) and `refetch(throwOnError = true)`:
+  the imperative call throws the error instead of only returning it in the result. Adapters may use it.
+- W2-06 **`meta`** (`Map<String, Any?>` / `[String: any Sendable]`) on query and mutation options and
+  defaults; readable as `query.meta` / `mutation.meta`. The query function context carries `client`,
+  `queryKey`, `meta` (and `pageParam`, `direction` for infinite); the mutation function and hooks get
+  a context with `client`, `meta`, `mutationKey`.
+- W2-07 **`networkMode = offlineFirst`**: the first attempt runs even offline; retries pause until online.
+- W2-08 **Retries pause while unfocused** (like offline) and continue on focus. A cancelled retry never pauses.
+- W2-09 **`retry = always`** (infinite retries) as a preset next to a count and a predicate.
+- W2-10 **`retryOnMount`** (default true): false = a new observer does not refetch a query in `error`.
+- W2-11 **Result flags** `isFetchedAfterMount` and `isEnabled`.
+- W2-12 **`placeholderData` function** receives `(previousData, previousQuery)`.
+- W2-13 **`structuralSharing`** (default true): when new data equals the old data, the old instance is
+  kept (no emission, B04). `false` keeps the new instance; a function `(old, new) -> data` merges.
+- W2-14 **`queryHash`** is exposed on a query; `queryKeyHashFn` option overrides how keys are hashed
+  (queries with the same hash are the same entry).
+- W2-15 **Durations are validated:** a negative `staleTime`, `gcTime`, `refetchInterval` or retry delay
+  is rejected at the call (Kotlin `IllegalArgumentException`, Swift `preconditionFailure`).
+- W2-16 **`refetchIntervalInBackground`** (default false): true keeps polling while unfocused (D06 otherwise).
+
+## 13. Not in v0.1 (planned)
 
 Persistence (`dehydrate`/`hydrate`, persisted paused mutations), `useQueries`/combine, suspense-style
 APIs, devtools, query cancellation on unsubscribe (opt-in), structural sharing of partial objects.
