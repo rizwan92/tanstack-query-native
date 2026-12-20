@@ -2,6 +2,7 @@ package querynative.compose
 
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.ProvidableCompositionLocal
 import androidx.compose.runtime.SideEffect
@@ -82,6 +83,11 @@ public fun <TData, TVariables, TContext> rememberMutation(
 ): MutationHandle<TData, TVariables, TContext> {
     val observer = remember(client) { client.mutation(options) }
     SideEffect { observer.setOptions(options) }
+    // W3-06: keep the current mutation in the cache while on screen; afterwards it is collected after its gcTime.
+    DisposableEffect(observer) {
+        observer.subscribe()
+        onDispose { observer.unsubscribe() }
+    }
     val state by observer.state.collectAsState()
     return MutationHandle(observer, state)
 }

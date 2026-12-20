@@ -33,7 +33,7 @@ protocol ManagedQuery: AnyQuery {
     var isStatic: Bool { get }
     func invalidate()
     func startRefetch(cancelRefetch: Bool) -> Task<(any Error)?, Never>
-    func cancel()
+    func cancel(revert: Bool)
     func reset()
     func destroy()
     func onFocus()
@@ -182,17 +182,20 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
 
     func addObserver(_ observer: any QueryObserverHandle) {
         let id = ObjectIdentifier(observer)
-        if observers[id] == nil { observerOrder.append(id) }
+        let isNew = observers[id] == nil
+        if isNew { observerOrder.append(id) }
         observers[id] = observer
         retryStopped = false
         gcTask?.cancel()
         gcTask = nil
+        if isNew { cache?.notify(QueryCacheEvent(kind: .observerAdded, query: self, observer: observer)) }
     }
 
     func removeObserver(_ observer: any QueryObserverHandle) {
         let id = ObjectIdentifier(observer)
         guard observers.removeValue(forKey: id) != nil else { return }
         observerOrder.removeAll { $0 == id }
+        cache?.notify(QueryCacheEvent(kind: .observerRemoved, query: self, observer: observer))
         guard observers.isEmpty else { return }
         if currentFetch != nil {
             // D20: the running attempt finishes but starts no retry; opt-in cancels it (B16 revert).
@@ -216,10 +219,16 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         observerOrder.compactMap { observers[$0] }
     }
 
-    private func setState(_ newState: QueryState<T>) {
-        state = newState
-        for observer in orderedObservers { observer.queryDidUpdate() }
-        cache?.notify()
+    /// Writes the state and tells observers, then the cache (one notify batch, W3-12).
+    /// `beforeNotify` runs after the write, before anyone is told (W3-03 cache callbacks).
+    private func setState(_ newState: QueryState<T>, _ action: QueryAction, beforeNotify: (() -> Void)? = nil) {
+        let write = {
+            self.state = newState
+            beforeNotify?()
+            for observer in self.orderedObservers { observer.queryDidUpdate() }
+            self.cache?.notify(QueryCacheEvent(kind: .updated(action), query: self))
+        }
+        if let notifyManager = cache?.notifyManager { notifyManager.batch(write) } else { write() }
     }
 
     // MARK: Fetch
@@ -256,7 +265,7 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
             newState.error = nil
         }
         newState.fetchDirection = direction
-        setState(newState)
+        setState(newState, .fetch)
         let client = cache?.client
         let context = client.map {
             FetchContext(queryKey: queryKey, client: $0, meta: opts.meta, data: state.data, direction: direction)
@@ -312,14 +321,14 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
             if currentFetch?.id == id, state.fetchStatus != .paused {
                 var s = state
                 s.fetchStatus = .paused
-                setState(s)
+                setState(s, .pause)
             }
             try await pauseGate.wait()
         }
         if currentFetch?.id == id, state.fetchStatus != .fetching {
             var s = state
             s.fetchStatus = .fetching
-            setState(s)
+            setState(s, .continue)
         }
     }
 
@@ -328,7 +337,7 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         var s = state
         s.failureCount = count
         s.failureReason = error
-        setState(s)
+        setState(s, .failed)
     }
 
     private func finishSuccess(_ value: T) {
@@ -345,7 +354,13 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         s.failureReason = nil
         s.fetchDirection = nil
         s.dataUpdateCount += 1
-        setState(s)
+        // W3-03: the cache callbacks run once, after the write and before observers are told; the fetch is
+        // already over, so a callback may start a new one.
+        setState(s, .success) { [self] in
+            guard let config = cache?.config else { return }
+            config.onSuccess?(value, self)
+            config.onSettled?(value, nil, self)
+        }
         if observers.isEmpty { scheduleGc() }
     }
 
@@ -361,7 +376,11 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         s.errorUpdateCount += 1
         // D28: a failed fetch makes any kept data stale, so the next trigger refetches it.
         s.isInvalidated = true
-        setState(s)
+        setState(s, .error) { [self] in
+            guard let config = cache?.config else { return }
+            config.onError?(error, self)
+            config.onSettled?(nil, error, self)
+        }
         if observers.isEmpty { scheduleGc() }
     }
 
@@ -376,18 +395,28 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         }
         revertState = nil
         s.fetchStatus = .idle
-        setState(s)
+        setState(s, .setState)
         if observers.isEmpty { scheduleGc() }
     }
 
-    private func cancelFetch(silently: Bool) {
+    /// W3-09: `revert = false` keeps the state as it is now and only ends the fetch (`idle`).
+    private func cancelFetch(silently: Bool, revert shouldRevert: Bool = true) {
         guard let running = currentFetch else { return }
         if silently {
             currentFetch = nil
             running.task.cancel()
         } else {
             running.task.cancel()
-            revert()
+            if shouldRevert {
+                revert()
+            } else {
+                currentFetch = nil
+                revertState = nil
+                var s = state
+                s.fetchStatus = .idle
+                setState(s, .setState)
+                if observers.isEmpty { scheduleGc() }
+            }
             // D25: a caller of the cancelled fetch gets the data the query keeps, if any.
             if let data = state.data { cancelledResults[running.id] = data }
         }
@@ -406,7 +435,7 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         s.error = nil
         s.isInvalidated = false
         s.dataUpdateCount += 1
-        setState(s)
+        setState(s, .success)
     }
 
     /// D11: `initialData` fills a query that has no data, even while a fetch is running.
@@ -418,14 +447,14 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         s.dataUpdatedAt = options.initialDataUpdatedAt?.resolve() ?? clock.now()
         s.status = .success
         s.error = nil
-        setState(s)
+        setState(s, .setState)
     }
 
     func invalidate() {
         guard !state.isInvalidated else { return }
         var s = state
         s.isInvalidated = true
-        setState(s)
+        setState(s, .invalidate)
     }
 
     /// Starts a refetch; the returned task gives the fetch error (nil on success or cancellation).
@@ -443,15 +472,15 @@ public final class CachedQuery<T: Sendable>: ManagedQuery {
         }
     }
 
-    func cancel() {
-        cancelFetch(silently: false)
+    func cancel(revert: Bool) {
+        cancelFetch(silently: false, revert: revert)
     }
 
     func reset() {
         cancelFetch(silently: true)
         revertState = nil
         dataGeneration += 1
-        setState(Self.initialState(options: options, now: clock.now()))
+        setState(Self.initialState(options: options, now: clock.now()), .setState)
     }
 
     func destroy() {

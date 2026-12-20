@@ -1,6 +1,5 @@
 package querynative
 
-import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -42,17 +41,22 @@ public class QueryClient(
      * the mutation already failed (D21). Default: ignore.
      */
     public val errorHandler: (Throwable) -> Unit = {},
+    /** Every query of this client, with the cache-level callbacks and events (W3-01–W3-03). */
+    public val queryCache: QueryCache = QueryCache(),
+    /** Every mutation of this client, with the cache-level callbacks and events (W3-04–W3-06). */
+    public val mutationCache: MutationCache = MutationCache(),
+    /** Delivers observer results and batches notifications (W3-12). Default: the shared [querynative.notifyManager]. */
+    public val notifyManager: NotifyManager = querynative.notifyManager,
 ) {
     private val lock = Any()
-    private val queries = LinkedHashMap<String, Query<*>>()
-    private val mutations = LinkedHashSet<Mutation<*, *, *>>()
-    private val mutationScopes = HashMap<String, ArrayDeque<CompletableDeferred<Unit>>>()
     private val queryDefaults = CopyOnWriteArrayList<Pair<QueryKey, QueryDefaults>>()
     private val mutationDefaults = CopyOnWriteArrayList<Pair<QueryKey, MutationOptions<*, *, *>>>()
     private val changes = MutableStateFlow(0L)
     private var managerHandles: List<DisposableHandle> = emptyList()
 
     init {
+        queryCache.attach(this)
+        mutationCache.attach(this)
         mount()
     }
 
@@ -73,53 +77,28 @@ public class QueryClient(
             .first { it }
     }
 
-    internal fun <T : Any> resolve(options: QueryOptions<T>, imperative: Boolean = false): ResolvedQueryOptions<T> {
-        var merged = defaultOptions.queries
+    /** Defaults of every `setQueryDefaults` registration whose key partially matches [queryKey] (D18), in order. */
+    public fun getQueryDefaults(queryKey: QueryKey): QueryDefaults {
+        var merged = QueryDefaults()
         for ((prefix, defaults) in queryDefaults) {
-            if (options.queryKey.matches(prefix)) merged = merged.mergedWith(defaults)
+            if (queryKey.matches(prefix)) merged = merged.mergedWith(defaults)
         }
+        return merged
+    }
+
+    /** [options] with every unset field from the client defaults, then the key defaults (W3-08). */
+    public fun <T : Any> defaultQueryOptions(options: QueryOptions<T>): QueryOptions<T> =
+        defaultOptions.queries.mergedWith(getQueryDefaults(options.queryKey)).applyTo(options)
+
+    internal fun <T : Any> resolve(options: QueryOptions<T>, imperative: Boolean = false): ResolvedQueryOptions<T> {
+        val merged = defaultOptions.queries.mergedWith(getQueryDefaults(options.queryKey))
         return ResolvedQueryOptions.from(options, merged, imperative)
     }
 
-    @Suppress("UNCHECKED_CAST")
-    internal fun <T : Any> buildQuery(options: ResolvedQueryOptions<T>): Query<T> {
-        val (query, created) = synchronized(lock) {
-            val existing = queries[options.queryHash]
-            if (existing != null) {
-                existing as Query<T> to false
-            } else {
-                val q = Query(this, options.queryKey, options)
-                queries[options.queryHash] = q
-                q to true
-            }
-        }
-        if (created) {
-            query.scheduleGc()
-            notifyChange()
-        }
-        return query
-    }
-
-    internal fun removeQuery(query: Query<*>) {
-        val removed = synchronized(lock) {
-            if (queries[query.queryHash] === query) {
-                queries.remove(query.queryHash)
-                true
-            } else {
-                false
-            }
-        }
-        if (removed) {
-            query.destroy()
-            notifyChange()
-        }
-    }
+    internal fun <T : Any> buildQuery(options: ResolvedQueryOptions<T>): Query<T> = queryCache.buildResolved(options)
 
     /** The cached query for [key], hashed with the matching defaults' `queryKeyHashFn` (W2-14). */
-    private fun queryFor(key: QueryKey): Query<*>? {
-        val hash = resolve(QueryOptions<Any>(key)).queryHash
-        return synchronized(lock) { queries[hash] }
-    }
+    private fun queryFor(key: QueryKey): Query<*>? = queryCache.get(resolve(QueryOptions<Any>(key)).queryHash)
 
     /** Client defaults < matching mutation defaults (registration order) < [options] (B45). */
     @Suppress("UNCHECKED_CAST")
@@ -130,6 +109,7 @@ public class QueryClient(
             retry = defaultOptions.mutations.retry,
             retryDelay = defaultOptions.mutations.retryDelay,
             networkMode = defaultOptions.mutations.networkMode,
+            gcTime = defaultOptions.mutations.gcTime,
         )
         val key = options.mutationKey
         if (key != null) {
@@ -140,39 +120,14 @@ public class QueryClient(
         return merged.mergedWith(options)
     }
 
-    internal fun <TData, TVariables, TContext> buildMutation(
-        options: MutationOptions<TData, TVariables, TContext>,
-        variables: TVariables,
-    ): Mutation<TData, TVariables, TContext> {
-        val merged = mergeMutationOptions(options)
-        val mutation = synchronized(lock) {
-            val turn = CompletableDeferred<Unit>()
-            val scopeId = merged.scope
-            if (scopeId == null) {
-                turn.complete(Unit)
-            } else {
-                val queue = mutationScopes.getOrPut(scopeId) { ArrayDeque() }
-                queue.addLast(turn)
-                if (queue.size == 1) turn.complete(Unit)
-            }
-            Mutation(this, merged, variables, turn).also { mutations += it }
+    /** Defaults of every `setMutationDefaults` registration whose key partially matches [mutationKey] (W3-08). */
+    @Suppress("UNCHECKED_CAST")
+    public fun getMutationDefaults(mutationKey: QueryKey): MutationOptions<Any?, Any?, Any?> {
+        var merged = MutationOptions<Any?, Any?, Any?>()
+        for ((prefix, defaults) in mutationDefaults) {
+            if (mutationKey.matches(prefix)) merged = merged.mergedWith(defaults as MutationOptions<Any?, Any?, Any?>)
         }
-        notifyChange()
-        return mutation
-    }
-
-    internal fun finishMutation(mutation: Mutation<*, *, *>, scopeId: String?, turn: CompletableDeferred<Unit>) {
-        synchronized(lock) {
-            mutations -= mutation
-            if (scopeId != null) {
-                val queue = mutationScopes[scopeId]
-                if (queue != null) {
-                    queue.remove(turn)
-                    if (queue.isEmpty()) mutationScopes.remove(scopeId) else queue.first().complete(Unit)
-                }
-            }
-        }
-        notifyChange()
+        return merged
     }
 
     // ---- observing ----
@@ -256,10 +211,23 @@ public class QueryClient(
         return next
     }
 
-    /** Every query matching [filters]. */
-    public fun findQueries(filters: QueryFilters = QueryFilters()): List<Query<*>> {
-        val all = synchronized(lock) { queries.values.toList() }
-        return all.filter(filters::matches)
+    /** Every query matching [filters]; same as `queryCache.findAll`. */
+    public fun findQueries(filters: QueryFilters = QueryFilters()): List<Query<*>> = queryCache.findAll(filters)
+
+    /** `(key, data)` of every query matching [filters] (W3-07); data is null for a query without data. */
+    public fun getQueriesData(filters: QueryFilters): List<Pair<QueryKey, Any?>> =
+        findQueries(filters).map { it.queryKey to it.state.value.data }
+
+    /**
+     * Updates every query matching [filters] with [updater] (W3-07), like [setQueryData] per query, in one notify
+     * batch. Creates no query. Returns `(key, data now in the cache)` per matching query.
+     */
+    public inline fun <reified T : Any> setQueriesData(
+        filters: QueryFilters,
+        updatedAt: Long? = null,
+        crossinline updater: (T?) -> T?,
+    ): List<Pair<QueryKey, T?>> = notifyManager.batch {
+        findQueries(filters).map { query -> query.queryKey to setQueryData<T>(query.queryKey, updatedAt) { updater(it) } }
     }
 
     /**
@@ -287,22 +255,48 @@ public class QueryClient(
         }
     }
 
-    /** Cached data if any (fresh or not, `initialData` included), else fetches it. */
-    public suspend inline fun <reified T : Any> ensureQueryData(options: QueryOptions<T>): T {
-        prepareQuery(options)
-        return getQueryData<T>(options.queryKey) ?: fetchQuery(options)
-    }
+    /**
+     * Cached data if any (fresh or not, `initialData` included), else fetches it. With [revalidateIfStale] stale
+     * cached data is returned at once and refetched in the background (W3-10).
+     */
+    public suspend inline fun <reified T : Any> ensureQueryData(options: QueryOptions<T>, revalidateIfStale: Boolean = false): T =
+        cachedForEnsure(options, revalidateIfStale) as? T ?: fetchQuery(options)
 
-    /** Creates the query for [options] if missing, so its `initialData` is in the cache. */
+    /** The cached data of the query for [options] (created if missing); starts a background refetch when asked. */
     @PublishedApi
-    internal fun <T : Any> prepareQuery(options: QueryOptions<T>) {
-        if (queryFor(options.queryKey) == null) buildQuery(resolve(options, imperative = true))
+    internal fun <T : Any> cachedForEnsure(options: QueryOptions<T>, revalidateIfStale: Boolean): Any? {
+        val resolved = resolve(options, imperative = true)
+        val query = buildQuery(resolved)
+        val state = query.state.value
+        val data = state.data ?: return null
+        if (revalidateIfStale && isStaleByTime(state, resolved.staleTimeFor(query), clock.now())) {
+            scope.launch { prefetchQuery(options) }
+        }
+        return data
     }
 
-    /** Loads the first page of an infinite query if not fresh; returns the data. */
+    /**
+     * Loads an infinite query if not fresh and returns its data (W3-10): the first page, or up to
+     * [InfiniteQueryOptions.pages] pages.
+     */
     public suspend fun <TPage : Any, TParam> fetchInfiniteQuery(
         options: InfiniteQueryOptions<TPage, TParam>,
     ): InfiniteData<TPage, TParam> = fetchQuery(options.toQueryOptions())
+
+    /** Like [fetchInfiniteQuery] but never throws and returns nothing (W3-10). */
+    public suspend fun <TPage : Any, TParam> prefetchInfiniteQuery(options: InfiniteQueryOptions<TPage, TParam>) {
+        prefetchQuery(options.toQueryOptions())
+    }
+
+    /** Cached infinite data if any, else [fetchInfiniteQuery]; [revalidateIfStale] as in [ensureQueryData] (W3-10). */
+    @Suppress("UNCHECKED_CAST")
+    public suspend fun <TPage : Any, TParam> ensureInfiniteQueryData(
+        options: InfiniteQueryOptions<TPage, TParam>,
+        revalidateIfStale: Boolean = false,
+    ): InfiniteData<TPage, TParam> {
+        val queryOptions = options.toQueryOptions()
+        return cachedForEnsure(queryOptions, revalidateIfStale) as InfiniteData<TPage, TParam>? ?: fetchQuery(queryOptions)
+    }
 
     /** [fetchInfiniteQuery] with [select] applied to the returned data; the cache keeps the raw pages (W2-04). */
     public suspend fun <TPage : Any, TParam, R> fetchInfiniteQuery(
@@ -323,7 +317,7 @@ public class QueryClient(
         throwOnError: Boolean = false,
     ) {
         val matching = findQueries(filters)
-        matching.forEach { it.invalidate() }
+        notifyManager.batch { matching.forEach { it.invalidate() } }
         val type = when (refetchType) {
             RefetchType.None -> return
             RefetchType.Active -> QueryTypeFilter.Active
@@ -371,9 +365,12 @@ public class QueryClient(
         if (throwOnError) firstError?.let { throw it }
     }
 
-    /** Cancels running fetches of matching queries (B16). */
-    public fun cancelQueries(filters: QueryFilters = QueryFilters()) {
-        findQueries(filters).forEach { it.cancel() }
+    /**
+     * Cancels running fetches of matching queries (B16). With [revert] = false the state stays as it is at cancel
+     * time and only the fetch stops (`fetchStatus = idle`, W3-09); callers waiting on it get a cancellation error.
+     */
+    public fun cancelQueries(filters: QueryFilters = QueryFilters(), revert: Boolean = true) {
+        notifyManager.batch { findQueries(filters).forEach { it.cancel(revert) } }
     }
 
     /** Cancels running fetches of queries matching [queryKey]. */
@@ -382,7 +379,7 @@ public class QueryClient(
 
     /** Removes matching queries from the cache (B29). */
     public fun removeQueries(filters: QueryFilters = QueryFilters()) {
-        findQueries(filters).forEach(::removeQuery)
+        notifyManager.batch { findQueries(filters).forEach(queryCache::remove) }
     }
 
     /**
@@ -391,7 +388,7 @@ public class QueryClient(
      */
     public suspend fun resetQueries(filters: QueryFilters = QueryFilters(), throwOnError: Boolean = false) {
         val matching = findQueries(filters)
-        matching.forEach { it.reset() }
+        notifyManager.batch { matching.forEach { it.reset() } }
         refetch(matching.filter { it.isActive() }, cancelRefetch = true, throwOnError = throwOnError)
     }
 
@@ -403,15 +400,27 @@ public class QueryClient(
     public fun watchIsFetching(filters: QueryFilters = QueryFilters()): Flow<Int> =
         changes.map { isFetching(filters) }.distinctUntilChanged()
 
-    /** Number of matching mutations that are pending (B32). */
-    public fun isMutating(filters: MutationFilters = MutationFilters()): Int {
-        val all = synchronized(lock) { mutations.toList() }
-        return all.count { it.state.value.status == MutationStatus.Pending && filters.matches(it) }
-    }
+    /** Number of matching mutations that are pending (B32); finished mutations kept in the cache do not count. */
+    public fun isMutating(filters: MutationFilters = MutationFilters()): Int =
+        mutationCache.findAll(filters).count { it.state.value.status == MutationStatus.Pending }
 
     /** [isMutating] as a flow. */
     public fun watchIsMutating(filters: MutationFilters = MutationFilters()): Flow<Int> =
         changes.map { isMutating(filters) }.distinctUntilChanged()
+
+    /** The state of every mutation matching [filters] (W3-06, TanStack `useMutationState`). */
+    public fun mutationState(filters: MutationFilters = MutationFilters()): List<MutationState<*, *, *>> =
+        mutationState(filters) { it.state.value }
+
+    /** [select] applied to every mutation matching [filters], in creation order (W3-06). */
+    public fun <R> mutationState(filters: MutationFilters = MutationFilters(), select: (Mutation<*, *, *>) -> R): List<R> =
+        mutationCache.findAll(filters).map(select)
+
+    /** [mutationState] as a flow; emits when the list changes (W3-06). */
+    public fun <R> watchMutationState(
+        filters: MutationFilters = MutationFilters(),
+        select: (Mutation<*, *, *>) -> R,
+    ): Flow<List<R>> = changes.map { mutationState(filters, select) }.distinctUntilChanged()
 
     /** Runs paused mutations now if online; offline they stay paused until reconnect (B43, D33). */
     public fun resumePausedMutations() {
@@ -419,11 +428,12 @@ public class QueryClient(
         // so there is nothing to start here.
     }
 
-    /** Removes every query and forgets every mutation. */
+    /** Removes every query and every mutation. */
     public fun clear() {
-        removeQueries()
-        synchronized(lock) { mutations.clear() }
-        notifyChange()
+        notifyManager.batch {
+            queryCache.clear()
+            mutationCache.clear()
+        }
     }
 
     // ---- defaults ----
@@ -447,8 +457,8 @@ public class QueryClient(
         synchronized(lock) {
             if (managerHandles.isNotEmpty()) return
             managerHandles = listOf(
-                focusManager.addListener { focused -> if (focused) onTrigger { it.onFocus() } },
-                onlineManager.addListener { online -> if (online) onOnline() },
+                focusManager.subscribe { focused -> if (focused) onTrigger { it.onFocus() } },
+                onlineManager.subscribe { online -> if (online) onOnline() },
             )
         }
     }
@@ -461,7 +471,7 @@ public class QueryClient(
 
     /** D26: paused mutations resume first; queries refetch on reconnect after those mutations settle. */
     private fun onOnline() {
-        val paused = synchronized(lock) { mutations.filter { it.state.value.isPaused } }
+        val paused = mutationCache.getAll().filter { it.state.value.isPaused }
         if (paused.isEmpty()) {
             onTrigger { it.onReconnect() }
             return
@@ -473,7 +483,6 @@ public class QueryClient(
     }
 
     private fun onTrigger(action: (QueryObserver<*, *>) -> Unit) {
-        val all = synchronized(lock) { queries.values.toList() }
-        all.forEach { query -> query.observersSnapshot().forEach(action) }
+        queryCache.getAll().forEach { query -> query.observersSnapshot().forEach(action) }
     }
 }

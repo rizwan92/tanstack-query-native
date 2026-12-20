@@ -370,6 +370,8 @@ public struct QueryDefaults: Sendable {
     public var structuralSharing: StructuralSharing<any Sendable>?
     /// See `QueryOptions.queryKeyHashFn`.
     public var queryKeyHashFn: (@Sendable (QueryKey) -> String)?
+    /// See `QueryOptions.notifyOnChangeProps`.
+    public var notifyOnChangeProps: NotifyOnChangeProps?
 
     /// Creates defaults; every field is optional.
     public init(
@@ -390,7 +392,8 @@ public struct QueryDefaults: Sendable {
         throwOnError: ThrowOnError<any AnyQuery>? = nil,
         meta: QueryMeta? = nil,
         structuralSharing: StructuralSharing<any Sendable>? = nil,
-        queryKeyHashFn: (@Sendable (QueryKey) -> String)? = nil
+        queryKeyHashFn: (@Sendable (QueryKey) -> String)? = nil,
+        notifyOnChangeProps: NotifyOnChangeProps? = nil
     ) {
         self.queryFn = queryFn
         self.enabled = enabled
@@ -410,6 +413,32 @@ public struct QueryDefaults: Sendable {
         self.meta = meta
         self.structuralSharing = structuralSharing
         self.queryKeyHashFn = queryKeyHashFn
+        self.notifyOnChangeProps = notifyOnChangeProps
+    }
+
+    /// These defaults with every field that `other` sets replaced by `other`'s value (W3-08).
+    public func merging(_ other: QueryDefaults) -> QueryDefaults {
+        QueryDefaults(
+            queryFn: other.queryFn ?? queryFn,
+            enabled: other.enabled ?? enabled,
+            staleTime: other.staleTime ?? staleTime,
+            gcTime: other.gcTime ?? gcTime,
+            retry: other.retry ?? retry,
+            retryDelay: other.retryDelay ?? retryDelay,
+            refetchOnMount: other.refetchOnMount ?? refetchOnMount,
+            refetchOnFocus: other.refetchOnFocus ?? refetchOnFocus,
+            refetchOnReconnect: other.refetchOnReconnect ?? refetchOnReconnect,
+            refetchInterval: other.refetchInterval ?? refetchInterval,
+            networkMode: other.networkMode ?? networkMode,
+            cancelOnUnsubscribe: other.cancelOnUnsubscribe ?? cancelOnUnsubscribe,
+            refetchIntervalInBackground: other.refetchIntervalInBackground ?? refetchIntervalInBackground,
+            retryOnMount: other.retryOnMount ?? retryOnMount,
+            throwOnError: other.throwOnError ?? throwOnError,
+            meta: other.meta ?? meta,
+            structuralSharing: other.structuralSharing ?? structuralSharing,
+            queryKeyHashFn: other.queryKeyHashFn ?? queryKeyHashFn,
+            notifyOnChangeProps: other.notifyOnChangeProps ?? notifyOnChangeProps
+        )
     }
 }
 
@@ -475,6 +504,8 @@ public struct QueryOptions<T: Sendable>: Sendable {
     public var structuralSharing: StructuralSharing<T>?
     /// How the key is hashed into the cache (W2-14). Queries with the same hash are one entry.
     public var queryKeyHashFn: (@Sendable (QueryKey) -> String)?
+    /// Which result changes reach listeners and `watch` streams (W3-14). Default `.all`.
+    public var notifyOnChangeProps: NotifyOnChangeProps?
 
     var fetchBehavior: (@Sendable (FetchContext<T>) async throws -> T)?
 
@@ -501,7 +532,8 @@ public struct QueryOptions<T: Sendable>: Sendable {
         throwOnError: ThrowOnError<CachedQuery<T>>? = nil,
         meta: QueryMeta? = nil,
         structuralSharing: StructuralSharing<T>? = nil,
-        queryKeyHashFn: (@Sendable (QueryKey) -> String)? = nil
+        queryKeyHashFn: (@Sendable (QueryKey) -> String)? = nil,
+        notifyOnChangeProps: NotifyOnChangeProps? = nil
     ) {
         self.queryKey = queryKey
         self.queryFn = queryFn
@@ -525,6 +557,7 @@ public struct QueryOptions<T: Sendable>: Sendable {
         self.meta = meta
         self.structuralSharing = structuralSharing
         self.queryKeyHashFn = queryKeyHashFn
+        self.notifyOnChangeProps = notifyOnChangeProps
     }
 
     /// Creates options whose query function is `.skip` (W2-03): the query only shows cached data.
@@ -550,7 +583,8 @@ public struct QueryOptions<T: Sendable>: Sendable {
         throwOnError: ThrowOnError<CachedQuery<T>>? = nil,
         meta: QueryMeta? = nil,
         structuralSharing: StructuralSharing<T>? = nil,
-        queryKeyHashFn: (@Sendable (QueryKey) -> String)? = nil
+        queryKeyHashFn: (@Sendable (QueryKey) -> String)? = nil,
+        notifyOnChangeProps: NotifyOnChangeProps? = nil
     ) {
         self.init(
             queryKey: queryKey, queryFn: nil, enabled: enabled, staleTime: staleTime, gcTime: gcTime,
@@ -559,9 +593,86 @@ public struct QueryOptions<T: Sendable>: Sendable {
             initialData: initialData, initialDataUpdatedAt: initialDataUpdatedAt, placeholderData: placeholderData,
             cancelOnUnsubscribe: cancelOnUnsubscribe, refetchIntervalInBackground: refetchIntervalInBackground,
             retryOnMount: retryOnMount, throwOnError: throwOnError, meta: meta,
-            structuralSharing: structuralSharing, queryKeyHashFn: queryKeyHashFn
+            structuralSharing: structuralSharing, queryKeyHashFn: queryKeyHashFn,
+            notifyOnChangeProps: notifyOnChangeProps
         )
         self.isSkipped = true
+    }
+
+    /// True when every value option equals `other`'s (W3-02). Closures cannot be compared in Swift, so two
+    /// functions (query functions, function-valued options) count as equal.
+    public func hasSameValues(as other: QueryOptions<T>) -> Bool {
+        queryKey == other.queryKey
+            && isSkipped == other.isSkipped
+            && (queryFn == nil) == (other.queryFn == nil)
+            && sameOption(enabled, other.enabled)
+            && sameOption(staleTime, other.staleTime)
+            && gcTime == other.gcTime
+            && sameRetry(retry, other.retry)
+            && sameRetryDelay(retryDelay, other.retryDelay)
+            && sameOption(refetchOnMount, other.refetchOnMount)
+            && sameOption(refetchOnFocus, other.refetchOnFocus)
+            && sameOption(refetchOnReconnect, other.refetchOnReconnect)
+            && sameOption(refetchInterval, other.refetchInterval)
+            && networkMode == other.networkMode
+            && cancelOnUnsubscribe == other.cancelOnUnsubscribe
+            && refetchIntervalInBackground == other.refetchIntervalInBackground
+            && retryOnMount == other.retryOnMount
+            && sameThrowOnError(throwOnError, other.throwOnError)
+            && sameMeta(meta, other.meta)
+            && sameNotifyProps(notifyOnChangeProps, other.notifyOnChangeProps)
+    }
+}
+
+func sameOption<V, Q>(_ lhs: QueryOptionValue<V, Q>?, _ rhs: QueryOptionValue<V, Q>?) -> Bool {
+    switch (lhs, rhs) {
+    case (nil, nil): true
+    case let (.value(l)?, .value(r)?): dynamicEquals(l, r)
+    case (.function?, .function?): true
+    default: false
+    }
+}
+
+func sameRetry(_ lhs: RetryPolicy?, _ rhs: RetryPolicy?) -> Bool {
+    switch (lhs, rhs) {
+    case (nil, nil): true
+    case let (.count(l)?, .count(r)?): l == r
+    case (.predicate?, .predicate?): true
+    default: false
+    }
+}
+
+func sameRetryDelay(_ lhs: RetryDelay?, _ rhs: RetryDelay?) -> Bool {
+    switch (lhs, rhs) {
+    case (nil, nil), (.exponential?, .exponential?), (.custom?, .custom?): true
+    case let (.fixed(l)?, .fixed(r)?): l == r
+    default: false
+    }
+}
+
+func sameThrowOnError<Q>(_ lhs: ThrowOnError<Q>?, _ rhs: ThrowOnError<Q>?) -> Bool {
+    switch (lhs, rhs) {
+    case (nil, nil), (.function?, .function?): true
+    case let (.value(l)?, .value(r)?): l == r
+    default: false
+    }
+}
+
+func sameMeta(_ lhs: QueryMeta?, _ rhs: QueryMeta?) -> Bool {
+    switch (lhs, rhs) {
+    case (nil, nil): return true
+    case let (l?, r?):
+        guard Set(l.keys) == Set(r.keys) else { return false }
+        return l.allSatisfy { key, value in dynamicEquals(value, r[key]!) }
+    default: return false
+    }
+}
+
+func sameNotifyProps(_ lhs: NotifyOnChangeProps?, _ rhs: NotifyOnChangeProps?) -> Bool {
+    switch (lhs, rhs) {
+    case (nil, nil), (.all?, .all?), (.function?, .function?): true
+    case let (.properties(l)?, .properties(r)?): l == r
+    default: false
     }
 }
 
@@ -592,6 +703,7 @@ struct ResolvedQueryOptions<T: Sendable>: Sendable {
     var throwOnError: ThrowOnError<CachedQuery<T>>
     var meta: QueryMeta?
     var structuralSharing: StructuralSharing<T>
+    var notifyOnChangeProps: NotifyOnChangeProps = .all
 
     /// W2-03: a skipped query is never enabled.
     @MainActor

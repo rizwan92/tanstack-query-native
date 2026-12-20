@@ -7,8 +7,12 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertNotSame
+import kotlin.test.assertNull
 import kotlin.test.assertSame
+import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 
 /** Ports of TanStack `queryCache.test.tsx` (commit 40991b1); `findAll` is [QueryClient.findQueries]. */
 @OptIn(ExperimentalCoroutinesApi::class)
@@ -76,10 +80,10 @@ class TqQueryCacheTest {
         val client = testClient()
         val key = queryKeyOf("cache")
         val stale = client.buildQuery(client.resolve(QueryOptions<String>(key)))
-        client.removeQuery(stale)
+        client.queryCache.remove(stale)
         val current = client.buildQuery(client.resolve(QueryOptions<String>(key)))
         assertNotSame(stale, current)
-        client.removeQuery(stale)
+        client.queryCache.remove(stale)
         assertSame(current, client.findQueries().single())
     }
 
@@ -91,5 +95,159 @@ class TqQueryCacheTest {
         val key = queryKeyOf("cache", mapOf("b" to 2, "a" to 1))
         client.setQueryData<String>(key) { "data" }
         assertEquals(hashQueryKey(key), client.findQueries().single().queryHash)
+    }
+
+    // ---- Wave 3: QueryCache API, events and callbacks ----
+
+    private fun QueryClient.recordEvents(): MutableList<QueryCacheEvent> {
+        val events = mutableListOf<QueryCacheEvent>()
+        queryCache.subscribe { events += it }
+        return events
+    }
+
+    @Test
+    fun TQ_queryCache_1_addedEventCarriesTheQuery() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("qc", 1)
+        val events = client.recordEvents()
+        client.setQueryData<String>(k) { "foo" }
+        assertEquals(QueryCacheEvent.Added(client.queryCache.find(QueryFilters(queryKey = k))!!), events.first())
+    }
+
+    @Test
+    fun TQ_queryCache_2_listenersHearANewQuery() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("qc", 2)
+        val events = client.recordEvents()
+        launch { client.prefetchQuery(QueryOptions(k) { delay(100); "data" }) }
+        advance(100)
+        assertEquals(QueryCacheEvent.Added(client.queryCache.find(QueryFilters(queryKey = k))!!), events.first())
+    }
+
+    @Test
+    fun TQ_queryCache_3_eventsUpToTheQueryTurningStale() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("qc", 3)
+        val events = client.recordEvents()
+        val observer = QueryObserver(client, QueryOptions(k, staleTime = StaleTime(10.milliseconds)) { "data" })
+        observer.subscribe()
+        advance(11)
+        assertEquals(
+            listOf(
+                "Added", // 1. query added: pending
+                "ObserverResultsUpdated", // 2. observer result: pending
+                "ObserverAdded", // 3. observer added
+                "ObserverResultsUpdated", // 4. observer result: fetching
+                "Updated", // 5. query: fetching
+                "ObserverResultsUpdated", // 6. observer result: success
+                "Updated", // 7. query: success
+                "ObserverResultsUpdated", // 8. observer result: stale
+            ),
+            events.map { it::class.simpleName },
+        )
+        val cached = client.queryCache.find(QueryFilters(queryKey = k))
+        assertTrue(events.all { it.query === cached })
+        observer.unsubscribe()
+    }
+
+    @Test
+    fun TQ_queryCache_4_eventCarriesTheQueryOfAFetch() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("qc", 4)
+        val events = client.recordEvents()
+        launch { client.prefetchQuery(QueryOptions(k) { delay(100); "data" }) }
+        advance(100)
+        val first = events.first()
+        assertTrue(first is QueryCacheEvent.Added)
+        assertSame(client.queryCache.find(QueryFilters(queryKey = k)), first.query)
+    }
+
+    @Test
+    fun TQ_queryCache_5_addedEventForAQueryWithInitialData() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("qc", 5)
+        val events = client.recordEvents()
+        launch { client.prefetchQuery(QueryOptions(k, initialData = "initial") { delay(100); "data" }) }
+        advance(100)
+        assertEquals(QueryCacheEvent.Added(client.queryCache.find(QueryFilters(queryKey = k))!!), events.first())
+    }
+
+    @Test
+    fun TQ_queryCache_6_listenerCanLimitTheCacheSize() = runTest {
+        val cache = QueryCache()
+        cache.subscribe { event ->
+            if (event is QueryCacheEvent.Added && cache.getAll().size > 2) {
+                cache.findAll(QueryFilters(type = QueryTypeFilter.Inactive, predicate = { it !== event.query })).forEach(cache::remove)
+            }
+        }
+        val client = testClient(queryCache = cache)
+        for (i in 1..3) {
+            launch { runCatching { client.fetchQuery(QueryOptions(queryKeyOf("qc", 6, i)) { delay(100); "data$i" }) } }
+            runCurrent()
+            if (i < 3) assertEquals(i, cache.findAll().size)
+        }
+        advance(100)
+        assertEquals(listOf("data3"), cache.findAll().map { it.state.value.data })
+    }
+
+    @Test
+    fun TQ_queryCache_7_findMatchesTheExactKey() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("qc", 7)
+        launch { client.prefetchQuery(QueryOptions(k) { delay(100); "data1" }) }
+        advance(100)
+        assertEquals("data1", client.queryCache.find(QueryFilters(queryKey = k))!!.state.value.data)
+        assertNull(client.queryCache.find(QueryFilters(queryKey = queryKeyOf("qc"))))
+    }
+
+    @Test
+    fun TQ_queryCache_8_findWithExactFalseMatchesAPrefix() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("qc", 8)
+        launch { client.prefetchQuery(QueryOptions(k) { delay(100); "data1" }) }
+        advance(100)
+        assertEquals("data1", client.queryCache.find(QueryFilters(queryKey = k, exact = false))!!.state.value.data)
+        assertEquals("data1", client.queryCache.find(QueryFilters(queryKey = queryKeyOf("qc"), exact = false))!!.state.value.data)
+    }
+
+    @Test
+    fun TQ_queryCache_11_cacheOnErrorAndOnSettledRunOnAnError() = runTest {
+        val calls = mutableListOf<Triple<String, Any?, Query<*>>>()
+        val cache = QueryCache(
+            onSuccess = { data, q -> calls += Triple("success", data, q) },
+            onError = { e, q -> calls += Triple("error", e, q) },
+            onSettled = { data, e, q -> calls += Triple("settled", data to e, q) },
+        )
+        val client = testClient(queryCache = cache)
+        val k = queryKeyOf("qc", 11)
+        val error = Boom("error")
+        assertFailsWith<Boom> { client.fetchQuery(QueryOptions<String>(k) { delay(100); throw error }) }
+        val q = cache.find(QueryFilters(queryKey = k))!!
+        assertEquals<List<Any?>>(listOf(Triple("error", error, q), Triple("settled", null to error, q)), calls)
+    }
+
+    @Test
+    fun TQ_queryCache_12_cacheOnSuccessAndOnSettledRunOnSuccess() = runTest {
+        val calls = mutableListOf<Triple<String, Any?, Query<*>>>()
+        val cache = QueryCache(
+            onSuccess = { data, q -> calls += Triple("success", data, q) },
+            onError = { e, q -> calls += Triple("error", e, q) },
+            onSettled = { data, e, q -> calls += Triple("settled", data to e, q) },
+        )
+        val client = testClient(queryCache = cache)
+        val k = queryKeyOf("qc", 12)
+        client.fetchQuery(QueryOptions(k) { delay(100); mapOf("data" to 5) })
+        val q = cache.find(QueryFilters(queryKey = k))!!
+        assertEquals<List<Any?>>(listOf(Triple("success", mapOf("data" to 5), q), Triple("settled", mapOf("data" to 5) to null, q)), calls)
+    }
+
+    @Test
+    fun TQ_queryCache_14_buildUsesAGivenQueryHash() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("qc", 14)
+        assertEquals(hashQueryKey(k), client.queryCache.build(QueryOptions<String>(k)).queryHash)
+        val custom = client.queryCache.build(QueryOptions<String>(queryKeyOf("qc", "14b"), queryHash = "custom-hash"))
+        assertEquals("custom-hash", custom.queryHash)
+        assertSame(custom, client.queryCache.get("custom-hash"))
     }
 }

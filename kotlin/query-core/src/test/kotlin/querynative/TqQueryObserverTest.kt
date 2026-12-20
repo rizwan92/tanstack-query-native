@@ -1,6 +1,7 @@
 package querynative
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runCurrent
@@ -889,5 +890,160 @@ class TqQueryObserverTest {
         val client = testClient()
         val observer = QueryObserver(client, QueryOptions(key) { "data" })
         assertTrue(observer.result.value.isEnabled)
+    }
+
+    // ---- Wave 3: notifyOnChangeProps, cache events, optimistic results ----
+
+
+    @Test
+    fun TQ_queryObserver_39_notifyOnChangePropsFunctionNotifiesWhenAWatchedPropChanged() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("observer", 39)
+        client.setQueryData<String>(k) { "data" }
+        val observer = QueryObserver(
+            client,
+            QueryOptions(k, staleTime = StaleTime.Infinite, notifyOnChangeProps = NotifyOnChangeProps { NotifyOnChangeProps(QueryResultProperty.Data) }) {
+                delay(10); "new data"
+            },
+        )
+        observer.subscribe()
+        val results = record(observer.result)
+        observer.refetch()
+        advance(10)
+        assertEquals(1, results.drop(1).size)
+        observer.unsubscribe()
+    }
+
+    @Test
+    fun TQ_queryObserver_40_notifyOnChangePropsFunctionIsSilentWhenWatchedPropsDidNotChange() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("observer", 40)
+        client.setQueryData<String>(k) { "data" }
+        val observer = QueryObserver(
+            client,
+            QueryOptions(k, staleTime = StaleTime.Infinite, notifyOnChangeProps = NotifyOnChangeProps { NotifyOnChangeProps(QueryResultProperty.Data) }) {
+                delay(10); "data"
+            },
+        )
+        observer.subscribe()
+        val results = record(observer.result)
+        observer.refetch()
+        advance(10)
+        assertTrue(results.drop(1).isEmpty())
+        observer.unsubscribe()
+    }
+
+    @Test
+    fun TQ_queryObserver_52_setOptionsNotifiesCacheListeners() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("observer", 52)
+        val observer = QueryObserver(client, QueryOptions<String>(k, enabled = false))
+        val events = mutableListOf<QueryCacheEvent>()
+        client.queryCache.subscribe { events += it }
+        observer.setOptions(QueryOptions(k, enabled = false, refetchInterval = 10.milliseconds))
+        val query = client.queryCache.find(QueryFilters(queryKey = k))!!
+        assertEquals(listOf<QueryCacheEvent>(QueryCacheEvent.ObserverOptionsUpdated(query, observer)), events)
+    }
+
+    @Test
+    fun TQ_queryObserver_64_fetchOptimisticFetchesAndReturnsTheResult() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("observer", 64)
+        val observer = QueryObserver(client, QueryOptions(k) { "data" })
+        val result = observer.fetchOptimistic(QueryOptions(k) { "data" })
+        assertEquals(QueryStatus.Success, result.status)
+        assertEquals("data", result.data)
+    }
+
+    @Test
+    fun TQ_queryObserver_65_fetchOptimisticUsesTheGivenQueryFnAfterTheQueryIsRecreated() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("observer", 65)
+        val error = Boom("401 Unauthorized")
+        var calls = 0
+        val options = QueryOptions<String>(k, retry = RetryPolicy.Never, staleTime = StaleTime.Infinite) { calls++; throw error }
+        client.setQueryData<String>(k) { "data" }
+        val observer = QueryObserver(client, options)
+        observer.subscribe()
+        client.removeQueries(QueryFilters(queryKey = k))
+        client.queryCache.build(QueryOptions<String>(k, retry = RetryPolicy.Never)) // recreated without a query function
+        // Coroutines may copy an exception across await (stack-trace recovery), so compare the message.
+        assertEquals(error.message, assertFailsWith<Boom> { observer.fetchOptimistic(options) }.message)
+        assertEquals(1, calls)
+        observer.unsubscribe()
+    }
+
+    @Test
+    fun TQ_queryObserver_66_fetchOptimisticReturnsCachedDataWhileTheFetchContinues() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("observer", 66)
+        val queryFn: suspend (QueryFunctionContext) -> String = { delay(100); "fetched" }
+        val observer = QueryObserver(client, QueryOptions(k, queryFn = queryFn))
+        val pending = async { observer.fetchOptimistic(QueryOptions(k, queryFn = queryFn)) }
+        advance(10)
+        client.setQueryData<String>(k) { "cached" }
+        val result = pending.await()
+        assertEquals("cached", result.data)
+        assertEquals(QueryStatus.Success, result.status)
+        assertEquals(FetchStatus.Fetching, result.fetchStatus)
+        assertEquals(FetchStatus.Fetching, client.getQueryState<String>(k)!!.fetchStatus)
+        advance(100)
+        assertEquals("fetched", client.getQueryData<String>(k))
+        assertEquals(FetchStatus.Idle, client.getQueryState<String>(k)!!.fetchStatus)
+    }
+
+    @Test
+    fun TQ_queryObserver_67_throwOnErrorAlsoWatchesTheError() = runTest {
+        // TanStack tracks the props a render reads; here the watched props are given (W3-14) and `error` joins them
+        // when throwOnError is set.
+        val client = testClient()
+        val k = queryKeyOf("observer", 67)
+        val observer = QueryObserver(
+            client,
+            QueryOptions<String>(
+                k,
+                retry = RetryPolicy.Never,
+                throwOnError = true,
+                notifyOnChangeProps = NotifyOnChangeProps(QueryResultProperty.Data, QueryResultProperty.Status),
+            ) { throw Boom("error") },
+        )
+        val results = record(observer.result)
+        observer.subscribe()
+        runCurrent()
+        val delivered = results.drop(1)
+        assertEquals(1, delivered.size)
+        assertEquals(QueryStatus.Error, delivered.single().status)
+        assertEquals("error", delivered.single().error?.message)
+        observer.unsubscribe()
+    }
+
+    @Test
+    fun TQ_queryObserver_68_withoutThrowOnErrorTheErrorIsNotWatched() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("observer", 68)
+        val observer = QueryObserver(
+            client,
+            QueryOptions<String>(k, retry = RetryPolicy.Never, notifyOnChangeProps = NotifyOnChangeProps(QueryResultProperty.Data)) {
+                throw Boom("error")
+            },
+        )
+        val results = record(observer.result)
+        observer.subscribe()
+        runCurrent()
+        assertTrue(results.drop(1).isEmpty())
+        assertTrue(observer.getCurrentResult().isError)
+        observer.unsubscribe()
+    }
+
+    @Test
+    fun TQ_queryObserver_76_getOptimisticResultUpdatesTheCurrentResult() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("observer", 76)
+        val observer = QueryObserver(client, QueryOptions(k) { "data" })
+        val options = client.defaultQueryOptions(QueryOptions(k) { "data" })
+        assertNull(observer.getOptimisticResult(options).data)
+        client.setQueryData<String>(k) { "updated" }
+        assertEquals("updated", observer.getOptimisticResult(options).data)
+        assertEquals("updated", observer.getCurrentResult().data)
     }
 }

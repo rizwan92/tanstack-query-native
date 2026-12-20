@@ -95,6 +95,18 @@ public struct MutationDefaults: Sendable {
         self.gcTime = gcTime
         self.meta = meta
     }
+
+    /// These defaults with every field that `other` sets replaced by `other`'s value (W3-08).
+    public func merging(_ other: MutationDefaults) -> MutationDefaults {
+        MutationDefaults(
+            mutationFn: other.mutationFn ?? mutationFn,
+            retry: other.retry ?? retry,
+            retryDelay: other.retryDelay ?? retryDelay,
+            networkMode: other.networkMode ?? networkMode,
+            gcTime: other.gcTime ?? gcTime,
+            meta: other.meta ?? meta
+        )
+    }
 }
 
 /// Options for a mutation (a write to the server). Hooks run on the main actor and may be `async`.
@@ -189,6 +201,25 @@ extension MutationOptions where Context == Void {
     }
 }
 
+extension MutationOptions {
+    /// True when every value option equals `other`'s (W3-04). Closures cannot be compared in Swift, so two
+    /// functions (the mutation function, hooks) count as equal.
+    public func hasSameValues(as other: MutationOptions) -> Bool {
+        mutationKey == other.mutationKey
+            && (mutationFn == nil) == (other.mutationFn == nil)
+            && (onMutate == nil) == (other.onMutate == nil)
+            && (onSuccess == nil) == (other.onSuccess == nil)
+            && (onError == nil) == (other.onError == nil)
+            && (onSettled == nil) == (other.onSettled == nil)
+            && sameRetry(retry, other.retry)
+            && sameRetryDelay(retryDelay, other.retryDelay)
+            && networkMode == other.networkMode
+            && scope == other.scope
+            && gcTime == other.gcTime
+            && sameMeta(meta, other.meta)
+    }
+}
+
 /// Internal: mutation options after applying defaults.
 struct ResolvedMutationOptions<Data: Sendable, Variables: Sendable, Context: Sendable>: Sendable {
     var options: MutationOptions<Data, Variables, Context>
@@ -215,6 +246,10 @@ public protocol AnyMutation: AnyObject {
     var status: MutationStatus { get }
     /// True while waiting for the network or its scope.
     var isPaused: Bool { get }
+    /// The type-erased state (W3-06).
+    var anyState: AnyMutationState { get }
+    /// Number of observers attached to the mutation (W3-06): while there is one, it is not garbage collected.
+    var observerCount: Int { get }
 }
 
 @MainActor
@@ -229,8 +264,8 @@ protocol ManagedMutation: AnyMutation {
 public struct MutationFilters: Sendable {
     /// Mutation key prefix (or exact with `exact`).
     public var mutationKey: QueryKey?
-    /// Match only the equal key.
-    public var exact: Bool
+    /// Match only the equal key. `nil` = not set: `find` matches exactly, everything else by prefix.
+    public var exact: Bool?
     /// Match only this status.
     public var status: MutationStatus?
     /// Your own condition.
@@ -239,7 +274,7 @@ public struct MutationFilters: Sendable {
     /// Creates filters; with no arguments they match every mutation.
     public init(
         mutationKey: QueryKey? = nil,
-        exact: Bool = false,
+        exact: Bool? = nil,
         status: MutationStatus? = nil,
         predicate: (@MainActor @Sendable (any AnyMutation) -> Bool)? = nil
     ) {
@@ -249,12 +284,12 @@ public struct MutationFilters: Sendable {
         self.predicate = predicate
     }
 
-    /// True when `mutation` meets every condition.
+    /// True when `mutation` meets every condition (`defaultExact` is used when `exact` is nil).
     @MainActor
-    public func matches(_ mutation: any AnyMutation) -> Bool {
+    public func matches(_ mutation: any AnyMutation, defaultExact: Bool = false) -> Bool {
         if let key = mutationKey {
             guard let own = mutation.mutationKey else { return false }
-            if exact ? own != key : !own.starts(with: key) { return false }
+            if exact ?? defaultExact ? own != key : !own.starts(with: key) { return false }
         }
         if let status, mutation.status != status { return false }
         if let predicate, !predicate(mutation) { return false }
@@ -262,7 +297,7 @@ public struct MutationFilters: Sendable {
     }
 }
 
-/// One mutation run in the cache.
+/// One mutation run in the cache. Built by a `MutationObserver` on `mutate`, or by `MutationCache.build`.
 @MainActor
 @Observable
 public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: Sendable>: ManagedMutation {
@@ -281,10 +316,10 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
     @ObservationIgnored private let settleGate = SuspensionGate()
     @ObservationIgnored private var forceRun = false
     @ObservationIgnored private var isSettled = false
+    @ObservationIgnored private var isRemoved = false
     @ObservationIgnored private var gcTask: Task<Void, Never>?
-    @ObservationIgnored var observerCount = 0 {
-        didSet { observerCount > 0 ? cancelGc() : scheduleGcIfSettled() }
-    }
+    @ObservationIgnored private var observers: [ObjectIdentifier: AnyObject] = [:]
+    @ObservationIgnored private var observerOrder: [ObjectIdentifier] = []
 
     init(
         id: Int, resolved: ResolvedMutationOptions<Data, Variables, Context>, clock: any QueryClock,
@@ -298,6 +333,8 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
         self.cache = cache
     }
 
+    /// The options the mutation runs with.
+    public var options: MutationOptions<Data, Variables, Context> { resolved.options }
     /// The mutation key, if any.
     public var mutationKey: QueryKey? { resolved.options.mutationKey }
     /// The scope id, if any.
@@ -308,6 +345,44 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
     public var status: MutationStatus { state.status }
     /// True while waiting.
     public var isPaused: Bool { state.isPaused }
+    /// Number of attached observers.
+    public var observerCount: Int { observers.count }
+    /// True while a garbage-collection timer is scheduled.
+    var hasGcTimer: Bool { gcTask != nil }
+
+    /// The type-erased state (W3-06).
+    public var anyState: AnyMutationState {
+        var erased = AnyMutationState()
+        erased.status = state.status
+        erased.data = state.data.map { $0 as any Sendable }
+        erased.error = state.error
+        erased.variables = state.variables.map { $0 as any Sendable }
+        erased.context = state.context.map { $0 as any Sendable }
+        erased.failureCount = state.failureCount
+        erased.failureReason = state.failureReason
+        erased.isPaused = state.isPaused
+        erased.submittedAt = state.submittedAt
+        return erased
+    }
+
+    /// Attaches an observer (W3-04/W3-06): the mutation is kept while it has one. Adding one twice counts once.
+    public func addObserver(_ observer: AnyObject) {
+        let id = ObjectIdentifier(observer)
+        guard observers[id] == nil else { return }
+        observers[id] = observer
+        observerOrder.append(id)
+        cancelGc()
+        cache?.notify(MutationCacheEvent(kind: .observerAdded, mutation: self, observer: observer))
+    }
+
+    /// Detaches an observer; after the last one leaves a finished mutation is collected after `gcTime`.
+    public func removeObserver(_ observer: AnyObject) {
+        let id = ObjectIdentifier(observer)
+        guard observers.removeValue(forKey: id) != nil else { return }
+        observerOrder.removeAll { $0 == id }
+        scheduleGc()
+        cache?.notify(MutationCacheEvent(kind: .observerRemoved, mutation: self, observer: observer))
+    }
 
     func addListener(_ listener: @escaping @MainActor () -> Void) -> Int {
         listeners.add { _ in listener() }
@@ -317,10 +392,13 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
         listeners.remove(id)
     }
 
-    private func setState(_ newState: MutationState<Data, Variables, Context>) {
-        state = newState
-        listeners.emit(())
-        cache?.notify()
+    private func setState(_ newState: MutationState<Data, Variables, Context>, _ action: MutationAction) {
+        let write = {
+            self.state = newState
+            self.listeners.emit(())
+            self.cache?.notify(MutationCacheEvent(kind: .updated(action), mutation: self))
+        }
+        if let notifyManager = cache?.notifyManager { notifyManager.batch(write) } else { write() }
     }
 
     /// The first attempt waits for the network (`online`) and its scope.
@@ -358,21 +436,27 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
         start.variables = variables
         start.submittedAt = clock.now()
         start.isPaused = !canStart
-        setState(start)
+        setState(start, .pending)
     }
 
-    /// Runs the mutation: `onMutate` → function (with retries, pausing) → `onSuccess`/`onError` → `onSettled`.
-    func execute(_ variables: Variables) async throws -> Data {
+    /// Runs the mutation: cache `onMutate`, `onMutate` → function (with retries, pausing) → cache and option
+    /// `onSuccess` / `onError` → cache and option `onSettled` (W3-05). Returns the data or throws the error.
+    @discardableResult
+    public func execute(_ variables: Variables) async throws -> Data {
         begin(variables)
         var context: Context?
         guard let fnContext = functionContext else { throw CancellationError() }
+        let config = cache?.config ?? MutationCacheConfig()
+        let erasedVariables: any Sendable = variables
+        func erasedContext() -> (any Sendable)? { context.map { $0 as any Sendable } }
         do {
+            try await config.onMutate?(erasedVariables, self, fnContext)
             if let onMutate = resolved.options.onMutate {
                 let value = try await onMutate(variables, fnContext)
                 context = value
                 var s = state
                 s.context = value
-                setState(s)
+                setState(s, .setState)
             }
             guard let fn = resolved.mutationFn else {
                 throw QueryError.missingMutationFunction(resolved.options.mutationKey)
@@ -386,11 +470,13 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
                     var s = self.state
                     s.failureCount = count
                     s.failureReason = error
-                    self.setState(s)
+                    self.setState(s, .failed)
                 },
                 attempt: { try await fn(variables, fnContext) }
             )
+            try await config.onSuccess?(data, erasedVariables, erasedContext(), self, fnContext)
             try await resolved.options.onSuccess?(data, variables, context, fnContext)
+            try await config.onSettled?(data, nil, erasedVariables, erasedContext(), self, fnContext)
             try await resolved.options.onSettled?(data, nil, variables, context, fnContext)
             var s = state
             s.status = .success
@@ -399,12 +485,18 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
             s.isPaused = false
             s.failureCount = 0
             s.failureReason = nil
-            setState(s)
+            setState(s, .success)
             finish()
             return data
         } catch {
             // D21: a throwing hook here keeps the mutation's error; the hook's error goes to the error handler.
+            do { try await config.onError?(error, erasedVariables, erasedContext(), self, fnContext) } catch {
+                cache?.report(error)
+            }
             do { try await resolved.options.onError?(error, variables, context, fnContext) } catch { cache?.report(error) }
+            do { try await config.onSettled?(nil, error, erasedVariables, erasedContext(), self, fnContext) } catch {
+                cache?.report(error)
+            }
             do { try await resolved.options.onSettled?(nil, error, variables, context, fnContext) } catch {
                 cache?.report(error)
             }
@@ -412,7 +504,7 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
             s.status = .error
             s.error = error
             s.isPaused = false
-            setState(s)
+            setState(s, .error)
             finish()
             throw error
         }
@@ -423,14 +515,14 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
             if !state.isPaused {
                 var s = state
                 s.isPaused = true
-                setState(s)
+                setState(s, .pause)
             }
             try await gate.wait()
         }
         if state.isPaused {
             var s = state
             s.isPaused = false
-            setState(s)
+            setState(s, .continue)
         }
     }
 
@@ -438,7 +530,7 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
         isSettled = true
         cache?.finished(self)
         settleGate.resumeAll()
-        scheduleGcIfSettled()
+        if observers.isEmpty { scheduleGc() }
     }
 
     func wake(force: Bool) {
@@ -456,6 +548,7 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
     }
 
     func destroy() {
+        isRemoved = true
         cancelGc()
     }
 
@@ -464,36 +557,48 @@ public final class CachedMutation<Data: Sendable, Variables: Sendable, Context: 
         gcTask = nil
     }
 
-    private func scheduleGcIfSettled() {
+    /// W3-06: (re)starts the `gcTime` timer while the mutation has no observer. When it fires, a pending
+    /// mutation is kept (it starts a new timer when it settles); any other one is removed.
+    func scheduleGc() {
         cancelGc()
-        guard isSettled, observerCount == 0, let ms = resolved.gcTime.milliseconds else { return }
+        guard !isRemoved, observers.isEmpty, let ms = resolved.gcTime.milliseconds else { return }
         let clock = self.clock
         gcTask = Task { [weak self] in
             do { try await clock.sleep(milliseconds: ms) } catch { return }
-            guard let self, self.observerCount == 0 else { return }
+            guard let self else { return }
+            self.gcTask = nil
+            guard self.observers.isEmpty, self.state.status != .pending else { return }
             self.cache?.remove(self)
         }
     }
 }
 
-/// All mutations of a client.
+/// All mutations of a client (W3-04), oldest first.
 @MainActor
 @Observable
 public final class MutationCache {
     private var entries: [any ManagedMutation] = []
     @ObservationIgnored private var scopeQueues: [String: [Int]] = [:]
     @ObservationIgnored private var nextID = 0
-    @ObservationIgnored private let listeners = ListenerSet<Void>()
+    @ObservationIgnored private let listeners = ListenerSet<MutationCacheEvent>()
     @ObservationIgnored let clock: any QueryClock
     @ObservationIgnored let focusManager: FocusManager
     @ObservationIgnored let onlineManager: OnlineManager
+    @ObservationIgnored let notifyManager: NotifyManager
     @ObservationIgnored var errorHandler: (@MainActor (any Error) -> Void)?
     @ObservationIgnored weak var client: QueryClient?
+    /// Callbacks for every mutation (W3-05).
+    @ObservationIgnored public var config: MutationCacheConfig
 
-    init(clock: any QueryClock, focusManager: FocusManager, onlineManager: OnlineManager) {
+    init(
+        clock: any QueryClock, focusManager: FocusManager, onlineManager: OnlineManager,
+        notifyManager: NotifyManager, config: MutationCacheConfig
+    ) {
         self.clock = clock
         self.focusManager = focusManager
         self.onlineManager = onlineManager
+        self.notifyManager = notifyManager
+        self.config = config
     }
 
     func report(_ error: any Error) {
@@ -503,10 +608,39 @@ public final class MutationCache {
     /// Every cached mutation, oldest first.
     public var mutations: [any AnyMutation] { entries }
 
-    /// Calls `listener` after any mutation is added, removed or changed.
-    public func subscribe(_ listener: @escaping @MainActor () -> Void) -> QuerySubscription {
-        let id = listeners.add { _ in listener() }
+    /// Every cached mutation, oldest first (TanStack `getAll`).
+    public func getAll() -> [any AnyMutation] { entries }
+
+    /// The first mutation matching `filters`; `exact` defaults to true here, as in TanStack.
+    public func find(_ filters: MutationFilters) -> (any AnyMutation)? {
+        entries.first { filters.matches($0, defaultExact: true) }
+    }
+
+    /// Every mutation matching `filters` (by key prefix unless `exact`), oldest first.
+    public func findAll(_ filters: MutationFilters = MutationFilters()) -> [any AnyMutation] {
+        findAllManaged(filters)
+    }
+
+    /// W3-04: calls `listener` with every cache event. Cancel the returned subscription to stop.
+    @discardableResult
+    public func subscribe(_ listener: @escaping @MainActor (MutationCacheEvent) -> Void) -> QuerySubscription {
+        let id = listeners.add(listener)
         return QuerySubscription { [weak self] in self?.listeners.remove(id) }
+    }
+
+    /// Calls `listener` after every cache event (any mutation added, removed or changed).
+    @discardableResult
+    public func subscribe(_ listener: @escaping @MainActor () -> Void) -> QuerySubscription {
+        subscribe { (_: MutationCacheEvent) in listener() }
+    }
+
+    /// W3-04: adds a new, idle mutation for `options` (resolved with the defaults). Run it with `execute(_:)`.
+    /// Its `gcTime` timer starts now; an observer stops it.
+    public func build<Data, Variables, Context>(
+        _ options: MutationOptions<Data, Variables, Context>
+    ) -> CachedMutation<Data, Variables, Context> {
+        guard let client else { preconditionFailure("MutationCache used after its QueryClient was released") }
+        return build(client.resolve(options))
     }
 
     func build<Data, Variables, Context>(
@@ -519,7 +653,8 @@ public final class MutationCache {
         )
         entries.append(mutation)
         if let scope = resolved.options.scope { scopeQueues[scope, default: []].append(nextID) }
-        notify()
+        mutation.scheduleGc()
+        notify(MutationCacheEvent(kind: .added, mutation: mutation))
         return mutation
     }
 
@@ -530,23 +665,38 @@ public final class MutationCache {
 
     func finished(_ mutation: any ManagedMutation) {
         guard let scope = mutation.scope else { return }
-        scopeQueues[scope]?.removeAll { $0 == mutation.mutationID }
-        if scopeQueues[scope]?.isEmpty == true { scopeQueues[scope] = nil }
+        dequeue(mutation, scope: scope)
         for other in entries where other.scope == scope { other.wake(force: false) }
     }
 
-    func remove(_ mutation: any ManagedMutation) {
-        entries.removeAll { $0 === mutation }
-        mutation.destroy()
-        notify()
+    private func dequeue(_ mutation: any AnyMutation, scope: String) {
+        scopeQueues[scope]?.removeAll { $0 == mutation.mutationID }
+        if scopeQueues[scope]?.isEmpty == true { scopeQueues[scope] = nil }
     }
 
-    func findAll(_ filters: MutationFilters) -> [any ManagedMutation] {
+    /// W3-04: removes `mutation` (and its place in its scope). A `removed` event is sent even when it was
+    /// already gone.
+    public func remove(_ mutation: any AnyMutation) {
+        entries.removeAll { $0 === mutation }
+        if let scope = mutation.scope {
+            dequeue(mutation, scope: scope)
+            for other in entries where other.scope == scope { other.wake(force: false) }
+        }
+        (mutation as? any ManagedMutation)?.destroy()
+        notify(MutationCacheEvent(kind: .removed, mutation: mutation))
+    }
+
+    func findAllManaged(_ filters: MutationFilters) -> [any ManagedMutation] {
         entries.filter { filters.matches($0) }
     }
 
-    func notify() {
-        listeners.emit(())
+    /// Sends `event` to every listener through the notify manager (W3-12).
+    func notify(_ event: MutationCacheEvent) {
+        notifyManager.batch {
+            for listener in listeners.functions {
+                notifyManager.schedule { listener(event) }
+            }
+        }
     }
 
     /// On reconnect: wakes the paused mutations (at once) and returns a task that ends when they, and those
@@ -570,9 +720,10 @@ public final class MutationCache {
         for mutation in paused { await mutation.waitUntilSettled() }
     }
 
-    func clear() {
-        for mutation in entries { mutation.destroy() }
-        entries.removeAll()
-        notify()
+    /// W3-04: removes every mutation; listeners get one `removed` event per mutation, after all are gone.
+    public func clear() {
+        notifyManager.batch {
+            for mutation in entries { remove(mutation) }
+        }
     }
 }

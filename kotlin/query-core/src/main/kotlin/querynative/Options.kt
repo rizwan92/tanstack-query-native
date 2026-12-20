@@ -237,6 +237,8 @@ public data class QueryDefaults(
     val queryKeyHashFn: ((QueryKey) -> String)? = null,
     /** Free-form metadata, readable as [Query.meta] and in the query function context (W2-06). */
     val meta: QueryMeta? = null,
+    /** Which result changes notify observers (W3-14). Default [NotifyOnChangeProps.All]. */
+    val notifyOnChangeProps: NotifyOnChangeProps? = null,
 ) {
     init {
         requireNonNegative(gcTime, "gcTime")
@@ -272,6 +274,38 @@ public data class QueryDefaults(
             structuralSharingFn = if (sharingSet) other.structuralSharingFn else structuralSharingFn,
             queryKeyHashFn = other.queryKeyHashFn ?: queryKeyHashFn,
             meta = other.meta ?: meta,
+            notifyOnChangeProps = other.notifyOnChangeProps ?: notifyOnChangeProps,
+        )
+    }
+
+    /** [options] with every unset field taken from these defaults (W3-08 `defaultQueryOptions`). */
+    @Suppress("UNCHECKED_CAST")
+    internal fun <T : Any> applyTo(options: QueryOptions<T>): QueryOptions<T> {
+        val m = mergedWith(options.asDefaults())
+        return options.copy(
+            queryFn = m.queryFn as (suspend (QueryFunctionContext) -> T)?,
+            staleTime = m.staleTime,
+            gcTime = m.gcTime,
+            enabled = m.enabled,
+            enabledFn = m.enabledFn,
+            retry = m.retry,
+            retryDelay = m.retryDelay,
+            retryOnMount = m.retryOnMount,
+            refetchOnMount = m.refetchOnMount,
+            refetchOnFocus = m.refetchOnFocus,
+            refetchOnReconnect = m.refetchOnReconnect,
+            refetchInterval = m.refetchInterval,
+            refetchIntervalFn = m.refetchIntervalFn,
+            refetchIntervalInBackground = m.refetchIntervalInBackground,
+            networkMode = m.networkMode,
+            cancelOnUnsubscribe = m.cancelOnUnsubscribe,
+            throwOnError = m.throwOnError,
+            throwOnErrorFn = m.throwOnErrorFn,
+            structuralSharing = m.structuralSharing,
+            structuralSharingFn = m.structuralSharingFn as ((T?, T) -> T)?,
+            queryKeyHashFn = m.queryKeyHashFn,
+            meta = m.meta,
+            notifyOnChangeProps = m.notifyOnChangeProps,
         )
     }
 }
@@ -350,6 +384,10 @@ public data class QueryOptions<T : Any>(
     val queryKeyHashFn: ((QueryKey) -> String)? = null,
     /** Free-form metadata, readable as [Query.meta] and in the query function context (W2-06). */
     val meta: QueryMeta? = null,
+    /** Which result changes notify observers (W3-14). Default [NotifyOnChangeProps.All]. */
+    val notifyOnChangeProps: NotifyOnChangeProps? = null,
+    /** The cache id to use instead of hashing the key (TanStack `queryHash`, W3-01). */
+    val queryHash: String? = null,
     /** Fetches the data; may come from [QueryClient.setQueryDefaults] instead. [skipToken] disables the query. */
     val queryFn: (suspend (QueryFunctionContext) -> T)? = null,
 ) {
@@ -382,6 +420,7 @@ public data class QueryOptions<T : Any>(
         structuralSharingFn = structuralSharingFn as ((Any?, Any) -> Any)?,
         queryKeyHashFn = queryKeyHashFn,
         meta = meta,
+        notifyOnChangeProps = notifyOnChangeProps,
     )
 }
 
@@ -416,7 +455,11 @@ internal class ResolvedQueryOptions<T : Any>(
     private val structuralSharing: Boolean,
     private val structuralSharingFn: ((T?, T) -> T)?,
     val meta: QueryMeta?,
+    val notifyOnChangeProps: NotifyOnChangeProps,
 ) {
+    /** W3-14: `error` changes always notify when `throwOnError` is set (a value or a function). */
+    val throwOnErrorSet: Boolean get() = throwOnError || throwOnErrorFn != null
+
     /** True unless `enabled` (or its function) says no; a [skipToken] query is never enabled (W2-02, W2-03). */
     fun isEnabled(query: Query<T>): Boolean = enabledFn?.invoke(query) ?: enabled
 
@@ -458,7 +501,7 @@ internal class ResolvedQueryOptions<T : Any>(
             val hashFn = merged.queryKeyHashFn ?: ::hashQueryKey
             return ResolvedQueryOptions(
                 queryKey = key,
-                queryHash = hashFn(key),
+                queryHash = options.queryHash ?: hashFn(key),
                 queryFn = fn,
                 hasQueryFn = given != null && !skip,
                 staleTime = merged.staleTime ?: StaleTime.Zero,
@@ -488,6 +531,7 @@ internal class ResolvedQueryOptions<T : Any>(
                 structuralSharing = merged.structuralSharing ?: true,
                 structuralSharingFn = merged.structuralSharingFn as ((T?, T) -> T)?,
                 meta = merged.meta,
+                notifyOnChangeProps = merged.notifyOnChangeProps ?: NotifyOnChangeProps.All,
             )
         }
     }

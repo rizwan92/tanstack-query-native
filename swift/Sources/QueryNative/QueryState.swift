@@ -140,7 +140,7 @@ public struct QueryResult<T: Sendable>: Sendable {
         await refetchAction?(cancelRefetch)
     }
 
-    private func sameError(as other: QueryResult<T>) -> Bool {
+    func sameError(as other: QueryResult<T>) -> Bool {
         switch (error, other.error) {
         case (nil, nil): return true
         case let (l?, r?): return dynamicEquals(l, r) || errorUpdatedAt == other.errorUpdatedAt
@@ -165,5 +165,112 @@ public struct QueryResult<T: Sendable>: Sendable {
             && isInvalidated == other.isInvalidated
             && fetchDirection == other.fetchDirection
             && dynamicEquals(data, other.data)
+    }
+}
+
+/// A property of `QueryResult`, for `notifyOnChangeProps` (W3-14).
+public enum QueryResultProperty: String, Sendable, Hashable, CaseIterable {
+    /// `data`.
+    case data
+    /// `dataUpdatedAt`.
+    case dataUpdatedAt
+    /// `error`.
+    case error
+    /// `errorUpdatedAt`.
+    case errorUpdatedAt
+    /// `failureCount`.
+    case failureCount
+    /// `failureReason`.
+    case failureReason
+    /// `status`.
+    case status
+    /// `fetchStatus`.
+    case fetchStatus
+    /// `isPlaceholderData`.
+    case isPlaceholderData
+    /// `isStale`.
+    case isStale
+    /// `isFetched`.
+    case isFetched
+    /// `isFetchedAfterMount`.
+    case isFetchedAfterMount
+    /// `isEnabled`.
+    case isEnabled
+    /// `isInvalidated`.
+    case isInvalidated
+    /// `fetchDirection`.
+    case fetchDirection
+    /// `isPending`.
+    case isPending
+    /// `isSuccess`.
+    case isSuccess
+    /// `isError`.
+    case isError
+    /// `isFetching`.
+    case isFetching
+    /// `isPaused`.
+    case isPaused
+    /// `isLoading`.
+    case isLoading
+    /// `isRefetching`.
+    case isRefetching
+}
+
+/// Which result changes reach an observer's listeners and `watch` streams (W3-14). Default `.all`.
+/// SwiftUI views do not need it: Observation already redraws only for the properties a view reads.
+public enum NotifyOnChangeProps: Sendable, ExpressibleByArrayLiteral {
+    /// Every change.
+    case all
+    /// Only changes of these properties (plus `error` when `throwOnError` is set, as in TanStack).
+    case properties(Set<QueryResultProperty>)
+    /// Decided each time a result changes.
+    case function(@MainActor @Sendable () -> NotifyOnChangeProps)
+
+    /// `.properties` from an array literal: `notifyOnChangeProps: [.data, .error]`.
+    public init(arrayLiteral elements: QueryResultProperty...) {
+        self = .properties(Set(elements))
+    }
+
+    /// The `.all` or `.properties` value (a function is called, once).
+    @MainActor
+    public func resolve() -> NotifyOnChangeProps {
+        switch self {
+        case .all, .properties: self
+        case .function(let fn):
+            switch fn() {
+            case .function: .all
+            case let other: other
+            }
+        }
+    }
+}
+
+extension QueryResult {
+    /// True when `property` differs between this result and `other` (same comparison as emission).
+    func differs(from other: QueryResult<T>, in property: QueryResultProperty) -> Bool {
+        switch property {
+        case .data: !dynamicEquals(data, other.data)
+        case .dataUpdatedAt: dataUpdatedAt != other.dataUpdatedAt
+        case .error: !sameError(as: other)
+        case .errorUpdatedAt: errorUpdatedAt != other.errorUpdatedAt
+        case .failureCount: failureCount != other.failureCount
+        case .failureReason: (failureReason == nil) != (other.failureReason == nil)
+        case .status: status != other.status
+        case .fetchStatus: fetchStatus != other.fetchStatus
+        case .isPlaceholderData: isPlaceholderData != other.isPlaceholderData
+        case .isStale: isStale != other.isStale
+        case .isFetched: isFetched != other.isFetched
+        case .isFetchedAfterMount: isFetchedAfterMount != other.isFetchedAfterMount
+        case .isEnabled: isEnabled != other.isEnabled
+        case .isInvalidated: isInvalidated != other.isInvalidated
+        case .fetchDirection: fetchDirection != other.fetchDirection
+        case .isPending: isPending != other.isPending
+        case .isSuccess: isSuccess != other.isSuccess
+        case .isError: isError != other.isError
+        case .isFetching: isFetching != other.isFetching
+        case .isPaused: isPaused != other.isPaused
+        case .isLoading: isLoading != other.isLoading
+        case .isRefetching: isRefetching != other.isRefetching
+        }
     }
 }

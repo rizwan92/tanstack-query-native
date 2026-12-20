@@ -7,6 +7,7 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
 import kotlin.test.assertNull
 import kotlin.test.assertSame
@@ -309,5 +310,121 @@ class TqMutationTest {
         focus.setFocused(true)
         advance(0)
         assertEquals(2, count)
+    }
+
+    // ---- Wave 3: mutation cache callbacks and gcTime ----
+
+    @Test
+    fun TQ_mutation_6_addingAnObserverTwiceNotifiesOnce() = runTest {
+        val client = testClient()
+        val observer = client.mutation(MutationOptions<Unit, Unit, Unit>())
+        val mutation = client.mutationCache.build(MutationOptions<Unit, Unit, Unit>())
+        val events = mutableListOf<MutationCacheEvent>()
+        client.mutationCache.subscribe { events += it }
+        mutation.addObserver(observer)
+        mutation.addObserver(observer)
+        assertEquals(listOf<MutationCacheEvent>(MutationCacheEvent.ObserverAdded(mutation, observer)), events)
+    }
+
+    @Test
+    fun TQ_mutation_25_throwingCacheOnSuccessRunsTheErrorPath() = runTest {
+        val newError = Boom("mutation-error")
+        val client = testClient(mutationCache = MutationCache(onSuccess = { _, _, _, _ -> throw newError }))
+        val results = mutableListOf<String>()
+        val error = assertFailsWith<Boom> {
+            client.mutation(
+                MutationOptions<String, String, String>(
+                    mutationKey = queryKeyOf("m", 25),
+                    onMutate = { results += "onMutate-async"; delay(10); "backup" },
+                    onSuccess = { _, _, _ -> results += "onSuccess-async-start"; delay(10); throw newError },
+                    onError = { _, _, _ -> results += "onError-async-start"; delay(10); results += "onError-async-end" },
+                    onSettled = { _, _, _, _ -> results += "onSettled-promise" },
+                ) { "success" },
+            ).mutateAsync("vars")
+        }
+        assertEquals(listOf("onMutate-async", "onError-async-start", "onError-async-end", "onSettled-promise"), results)
+        // Coroutines may copy an exception across await (stack-trace recovery), so compare the message.
+        assertEquals(newError.message, error.message)
+    }
+
+    @Test
+    fun TQ_mutation_27_throwingCacheOnSettledRunsTheErrorPathAndOnSettledAgain() = runTest {
+        val newError = Boom("mutation-error")
+        val results = mutableListOf<String>()
+        val reported = mutableListOf<Throwable>()
+        val client = testClient(
+            errorHandler = { reported += it },
+            mutationCache = MutationCache(onSettled = { _, _, _, _, _ -> results += "global-onSettled"; delay(10); throw newError }),
+        )
+        val error = assertFailsWith<Boom> {
+            client.mutation(
+                MutationOptions<String, String, String>(
+                    mutationKey = queryKeyOf("m", 27),
+                    onMutate = { results += "onMutate-async"; delay(10); "backup" },
+                    onSuccess = { _, _, _ -> results += "onSuccess-async-start"; delay(10); results += "onSuccess-async-end" },
+                    onError = { _, _, _ -> results += "onError-async-start"; delay(10); results += "onError-async-end" },
+                    onSettled = { _, _, _, _ -> results += "local-onSettled" },
+                ) { "success" },
+            ).mutateAsync("vars")
+        }
+        assertEquals(
+            listOf(
+                "onMutate-async", "onSuccess-async-start", "onSuccess-async-end", "global-onSettled",
+                "onError-async-start", "onError-async-end", "global-onSettled", "local-onSettled",
+            ),
+            results,
+        )
+        assertEquals(listOf<Throwable>(newError), reported) // the second throw is reported (D21)
+        // Coroutines may copy an exception across await (stack-trace recovery), so compare the message.
+        assertEquals(newError.message, error.message)
+    }
+
+    @Test
+    fun TQ_mutation_29_throwingErrorPathHooksAreAllReported() = runTest {
+        val globalErrorError = Boom("global-error-error")
+        val globalSettledError = Boom("global-settled-error")
+        val newMutationError = Boom("mutation-error")
+        val newErrorError = Boom("error-error")
+        val newSettledError = Boom("settled-error")
+        val results = mutableListOf<String>()
+        val reported = mutableListOf<Throwable>()
+        val client = testClient(
+            errorHandler = { reported += it },
+            mutationCache = MutationCache(
+                onError = { _, _, _, _ -> throw globalErrorError },
+                onSettled = { _, _, _, _, _ -> throw globalSettledError },
+            ),
+        )
+        val error = assertFailsWith<Boom> {
+            client.mutation(
+                MutationOptions<String, String, String>(
+                    mutationKey = queryKeyOf("m", 29),
+                    onMutate = { results += "onMutate-async"; delay(10); throw newMutationError },
+                    onSuccess = { _, _, _ -> results += "onSuccess-async-start" },
+                    onError = { _, _, _ -> results += "onError-async-start"; delay(10); throw newErrorError },
+                    onSettled = { _, _, _, _ -> results += "onSettled-promise"; delay(10); throw newSettledError },
+                ) { "success" },
+            ).mutateAsync("vars")
+        }
+        assertEquals(listOf("onMutate-async", "onError-async-start", "onSettled-promise"), results)
+        // Coroutines may copy an exception across await (stack-trace recovery), so compare the message.
+        assertEquals(newMutationError.message, error.message)
+        assertEquals(listOf<Throwable>(globalErrorError, newErrorError, globalSettledError, newSettledError), reported)
+    }
+
+    @Test
+    fun TQ_mutation_30_mutationStaysWhileAnotherObserverRemains() = runTest {
+        val client = testClient()
+        val observer1 = client.mutation(MutationOptions<String, Unit, Unit>(gcTime = 10.milliseconds) { delay(10); "data" })
+        observer1.subscribe()
+        observer1.mutate(Unit)
+        advance(10)
+        assertEquals(1, client.mutationCache.getAll().size)
+        val mutation = client.mutationCache.getAll().single()
+        val observer2 = client.mutation(MutationOptions<String, Unit, Unit>(gcTime = 10.milliseconds) { delay(10); "data" })
+        mutation.addObserver(observer2)
+        observer1.unsubscribe()
+        advance(10)
+        assertEquals(1, client.mutationCache.getAll().size)
     }
 }

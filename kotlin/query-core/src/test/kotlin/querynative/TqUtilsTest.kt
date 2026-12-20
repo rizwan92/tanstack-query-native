@@ -63,7 +63,7 @@ class TqUtilsTest {
     @Test
     fun TQ_utils_56_mutationWithoutKeyNeverMatchesAKeyFilter() = runTest {
         val client = testClient()
-        val mutation = client.buildMutation(MutationOptions<Unit, Unit, Unit> { }, Unit)
+        val mutation = client.mutationCache.build(MutationOptions<Unit, Unit, Unit> { })
         assertFalse(MutationFilters(mutationKey = queryKeyOf("m")).matches(mutation))
         assertTrue(MutationFilters().matches(mutation))
     }

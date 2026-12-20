@@ -124,7 +124,10 @@ public struct Mutation<Data: Sendable, Variables: Sendable, Context: Sendable>: 
         if let observer = box.observer {
             observer.setOptions(options)
         } else {
-            box.observer = MutationObserver(client: requireClient(client), options: options)
+            let observer = MutationObserver(client: requireClient(client), options: options)
+            box.observer = observer
+            // W3-06: the view's subscription keeps its mutation in the cache; it ends with the view.
+            box.subscription = observer.subscribe { _ in }
         }
     }
 }

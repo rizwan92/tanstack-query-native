@@ -8,7 +8,9 @@ import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
+import kotlin.time.Duration.Companion.milliseconds
 
 /**
  * Ports of TanStack `mutationObserver.test.tsx` (commit 40991b1). A [MutationObserver]'s subscription is a collector
@@ -112,5 +114,122 @@ class TqMutationObserverTest {
         advance(20)
         assertEquals("input", observer.state.value.data)
         assertEquals(mapOf("a" to 2), metaInHook)
+    }
+
+    // ---- Wave 3: mutation cache, gcTime and events ----
+
+    @Test
+    fun TQ_mutationObserver_2_unsubscribeLetsTheMutationBeCollected() = runTest {
+        val client = testClient()
+        val observer = client.mutation(MutationOptions<String, String, Unit>(gcTime = 10.milliseconds) { delay(5); it })
+        observer.subscribe()
+        observer.mutate("input")
+        advance(5)
+        assertEquals(1, client.mutationCache.findAll().size)
+        observer.unsubscribe()
+        advance(10)
+        assertTrue(client.mutationCache.findAll().isEmpty())
+    }
+
+    @Test
+    fun TQ_mutationObserver_5_resetLetsTheMutationBeCollected() = runTest {
+        val client = testClient()
+        val observer = client.mutation(MutationOptions<String, String, Unit>(gcTime = 10.milliseconds) { delay(5); it })
+        observer.subscribe()
+        observer.mutate("input")
+        advance(5)
+        assertEquals(1, client.mutationCache.findAll().size)
+        observer.reset()
+        advance(10)
+        assertTrue(client.mutationCache.findAll().isEmpty())
+        observer.unsubscribe()
+    }
+
+    @Test
+    fun TQ_mutationObserver_7_newKeyLeavesTheExistingMutationAlone() = runTest {
+        val client = testClient()
+        val k1 = queryKeyOf("mo", 7, "1")
+        val observer = client.mutation(MutationOptions<String, String, Unit>(mutationKey = k1) { delay(5); it })
+        observer.subscribe()
+        observer.mutate("input")
+        advance(5)
+        val before = client.mutationCache.find(MutationFilters(mutationKey = k1))!!
+        assertEquals(MutationStatus.Success, before.state.value.status)
+        observer.setOptions(MutationOptions(mutationKey = queryKeyOf("mo", 7, "2")))
+        val after = client.mutationCache.find(MutationFilters(mutationKey = k1))!!
+        assertEquals(k1, after.mutationKey)
+        assertEquals("input", after.state.value.data)
+        observer.unsubscribe()
+    }
+
+    @Test
+    fun TQ_mutationObserver_8_newMetaLeavesASucceededMutationAlone() = runTest {
+        val client = testClient()
+        val observer = client.mutation(MutationOptions<String, String, Unit>(meta = mapOf("a" to 1)) { delay(5); it })
+        observer.subscribe()
+        observer.mutate("input")
+        advance(5)
+        observer.setOptions(MutationOptions(meta = mapOf("a" to 2)))
+        val m = client.mutationCache.find(MutationFilters())!!
+        assertEquals(mapOf("a" to 1), m.meta)
+        assertEquals(MutationStatus.Success, m.state.value.status)
+        assertEquals("input", m.state.value.data)
+        observer.unsubscribe()
+    }
+
+    @Test
+    fun TQ_mutationObserver_9_eachMutationKeepsTheMetaItRanWith() = runTest {
+        val client = testClient()
+        val fn: suspend MutationFunctionContext.(String) -> String = { delay(5); it }
+        val observer = client.mutation(MutationOptions<String, String, Unit>(meta = mapOf("a" to 1), mutationFn = fn))
+        observer.subscribe()
+        observer.mutate("input")
+        advance(5)
+        observer.setOptions(MutationOptions(meta = mapOf("a" to 2), mutationFn = fn))
+        observer.mutate("input")
+        advance(5)
+        val all = client.mutationCache.findAll()
+        assertEquals(listOf<Map<String, Any?>?>(mapOf("a" to 1), mapOf("a" to 2)), all.map { it.meta })
+        assertTrue(all.all { it.state.value.status == MutationStatus.Success && it.state.value.data == "input" })
+        observer.unsubscribe()
+    }
+
+    @Test
+    fun TQ_mutationObserver_10_newMetaLeavesAFailedMutationAlone() = runTest {
+        val client = testClient()
+        val observer = client.mutation(MutationOptions<String, String, Unit>(meta = mapOf("a" to 1)) { delay(5); throw Boom("err") })
+        observer.subscribe()
+        observer.mutate("input")
+        advance(5)
+        observer.setOptions(MutationOptions(meta = mapOf("a" to 2)))
+        val m = client.mutationCache.find(MutationFilters())!!
+        assertEquals(mapOf("a" to 1), m.meta)
+        assertEquals(MutationStatus.Error, m.state.value.status)
+        observer.unsubscribe()
+    }
+
+    @Test
+    fun TQ_mutationObserver_16_sameOptionsSendNoOptionsEvent() = runTest {
+        val client = testClient()
+        val observer = client.mutation(MutationOptions<String, String, Unit> { it })
+        observer.subscribe()
+        val events = mutableListOf<MutationCacheEvent>()
+        client.mutationCache.subscribe { events += it }
+        observer.setOptions(MutationOptions(mutationFn = observer.options.mutationFn))
+        assertTrue(events.none { it is MutationCacheEvent.ObserverOptionsUpdated })
+        observer.unsubscribe()
+    }
+
+    @Test
+    fun TQ_mutationObserver_17_constructionIsSilentNewOptionsNotify() = runTest {
+        val client = testClient()
+        val events = mutableListOf<MutationCacheEvent>()
+        client.mutationCache.subscribe { events += it }
+        val fn: suspend MutationFunctionContext.(String) -> String = { it }
+        val observer = client.mutation(MutationOptions<String, String, Unit>(mutationFn = fn))
+        assertTrue(events.isEmpty())
+        observer.setOptions(MutationOptions(mutationFn = fn, meta = mapOf("a" to 1)))
+        assertEquals(listOf<MutationCacheEvent>(MutationCacheEvent.ObserverOptionsUpdated(null, observer)), events)
+        assertNull(events.single().mutation)
     }
 }

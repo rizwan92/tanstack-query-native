@@ -1,6 +1,7 @@
 package querynative
 
 import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
@@ -568,5 +569,29 @@ class TqQueryTest {
         QueryObserver(client, QueryOptions(key, initialDataFn = { calls++; "initial data" }) { "data" })
         assertEquals(1, calls)
         assertEquals("initial data", client.query().state.value.data)
+    }
+
+    @Test
+    fun TQ_query_19_aFetchStartedFromTheCacheOnSuccessIsANewFetch() = runTest {
+        val k = queryKeyOf("query", 19)
+        var refetch: Deferred<*>? = null
+        val cache = QueryCache(
+            onSuccess = { _, q ->
+                @Suppress("UNCHECKED_CAST")
+                if (refetch == null) refetch = (q as Query<String>).fetch()
+            },
+        )
+        val client = testClient(queryCache = cache)
+        val prefetch = launch { client.prefetchQuery(QueryOptions(k) { delay(10); "data" }) }
+        runCurrent()
+        val query = cache.find(QueryFilters(queryKey = k))!!
+        assertTrue(query.isFetchRunning)
+        advance(10)
+        prefetch.join()
+        assertTrue(query.isFetchRunning) // the refetch from the callback runs: the first fetch was released
+        advance(10)
+        refetch!!.await()
+        assertEquals("data", query.state.value.data)
+        assertFalse(query.isFetchRunning)
     }
 }

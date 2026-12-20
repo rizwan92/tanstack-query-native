@@ -3,6 +3,7 @@ package querynative
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
@@ -89,5 +90,45 @@ class TqCacheGcTest {
         assertFalse(removed.hasGcScheduled)
         advance(1000)
         assertTrue(client.findQueries().isEmpty())
+    }
+
+    private fun TestScope.mutationClient() = testClient(
+        defaults = DefaultOptions(
+            queries = QueryDefaults(gcTime = 1000.milliseconds),
+            mutations = MutationDefaults(gcTime = 1000.milliseconds),
+        ),
+    )
+
+    @Test
+    fun TQ_cacheGc_1_clearCancelsAMutationTimer() = runTest {
+        val client = mutationClient()
+        val mutation = client.mutationCache.build(MutationOptions<Unit, Unit, Unit>())
+        assertTrue(mutation.hasGcScheduled)
+        client.mutationCache.clear()
+        assertTrue(client.mutationCache.getAll().isEmpty())
+        assertFalse(mutation.hasGcScheduled)
+    }
+
+    @Test
+    fun TQ_cacheGc_2_removeCancelsAMutationTimer() = runTest {
+        val client = mutationClient()
+        val mutation = client.mutationCache.build(MutationOptions<Unit, Unit, Unit>())
+        assertTrue(mutation.hasGcScheduled)
+        client.mutationCache.remove(mutation)
+        assertTrue(client.mutationCache.getAll().isEmpty())
+        assertFalse(mutation.hasGcScheduled)
+    }
+
+    @Test
+    fun TQ_cacheGc_3_resetAfterClearSchedulesNoMutationTimer() = runTest {
+        val client = mutationClient()
+        val observer = client.mutation(MutationOptions<String, Unit, Unit> { delay(1); "done" })
+        observer.subscribe() // TanStack attaches on mutate; here the observer attaches while subscribed (W3-06)
+        observer.mutateAsync(Unit)
+        val mutation = observer.currentMutation!!
+        assertFalse(mutation.hasGcScheduled)
+        client.clear()
+        observer.reset()
+        assertFalse(mutation.hasGcScheduled)
     }
 }

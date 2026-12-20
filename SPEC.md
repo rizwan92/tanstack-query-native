@@ -329,7 +329,8 @@ needed it is ported.
 - W3-05 **Mutation cache callbacks** `onMutate(variables, mutation)`, `onSuccess`, `onError`, `onSettled`
   (each also gets the mutation). They are awaited and run before the matching option hook.
 - W3-06 **Mutation `gcTime`** (default 5 min). A finished mutation stays in the mutation cache until
-  `gcTime` after its last observer leaves (or after it settles with none). `isMutating` counts pending
+  `gcTime` after its last observer leaves; the timer also starts when the mutation is built and when it
+  settles; a pending mutation is never removed. `isMutating` counts pending
   mutations only. `mutationState(filters, select)` returns and `watchMutationState` observes the states
   of matching mutations (TanStack `useMutationState`).
 - W3-07 **`getQueriesData(filters)`** returns `[(key, data)]` of matching queries;
@@ -343,14 +344,16 @@ needed it is ported.
   when it returns null/nil). `ensureQueryData` / `ensureInfiniteQueryData` take `revalidateIfStale`:
   return cached data now and refetch stale data in the background.
 - W3-11 **Manager event sources.** `focusManager` / `onlineManager` get `setEventListener(setup)`:
-  `setup(setValue)` runs when the first listener subscribes and returns a cleanup that runs when the last
-  one leaves; replacing the setup runs the previous cleanup. A shared `Subscribable` base exposes
+  `setup(setValue)` runs at once (TanStack) and again on the next subscribe after a cleanup; it returns a
+  cleanup that runs when the last listener leaves; replacing the setup runs the previous cleanup. A shared `Subscribable` base exposes
   `hasListeners`, `onSubscribe`, `onUnsubscribe`.
 - W3-12 **Notification batching.** `notifyManager.batch { }` delivers every notification raised inside
   the block once, after it (also when the block throws); `batchCalls(fn)` wraps a callback; the scheduler
   and the notify function are replaceable (tests, main-thread delivery).
 - W3-13 **Optimistic results:** `observer.getOptimisticResult(options)` computes the result for new options
   without subscribing (first frame of a screen); `observer.fetchOptimistic(options)` fetches and returns it.
+- W3-15 **`find` defaults to an exact key match**, `findAll` to a partial one (`exact` is optional in filters).
+  `notifyManager` belongs to the client (injectable); its default scheduler runs at once.
 - W3-14 **`notifyOnChangeProps`**: a list of result property names, `all`, or a function returning one.
   The observer notifies only when one of those properties changed. Swift: applies to listeners and
   `watch` streams; SwiftUI already redraws only for properties a view reads (Observation).

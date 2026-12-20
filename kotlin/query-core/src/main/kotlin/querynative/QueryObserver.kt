@@ -1,5 +1,6 @@
 package querynative
 
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
@@ -8,6 +9,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.selects.select
 import kotlin.coroutines.cancellation.CancellationException
 
 /**
@@ -22,7 +24,7 @@ public class QueryObserver<T : Any, R>(
     select: (T) -> R,
 ) {
     private val lock = Any()
-    private var options: QueryOptions<T> = options
+    private var currentOptions: QueryOptions<T> = options
     private var select: (T) -> R = select
 
     @Volatile
@@ -37,6 +39,7 @@ public class QueryObserver<T : Any, R>(
     private var intervalJob: Job? = null
     private var intervalKey: Pair<Long, Boolean>? = null
     private var staleJob: Job? = null
+    private var optionsChanged = false
 
     /** Data and error update counts of [query] when this observer attached to it (W2-11 `isFetchedAfterMount`). */
     private var mountCounts: Pair<Int, Int> = countsOf(query)
@@ -52,17 +55,36 @@ public class QueryObserver<T : Any, R>(
     private var placeholderInputs: Pair<T?, Query<T>?>? = null
     private var placeholderValue: T? = null
 
-    /** Called after every result change; used by the infinite observer. */
-    internal var onResultChange: (() -> Unit)? = null
+    /** Called after every delivery of [result]; used by the infinite observer. */
+    internal var onPublish: (() -> Unit)? = null
 
-    private val mutableResult = MutableStateFlow(synchronized(lock) { computeResult() })
+    /** The latest result, delivered or not (W3-13 `getCurrentResult`). */
+    @Volatile
+    private var current: QueryResult<R> = synchronized(lock) { computeResult() }
 
-    /** The latest result; emits only when it changes (B04). */
+    /** The result the next delivery publishes (W3-12, W3-14). */
+    private var toPublish: QueryResult<R> = current
+
+    private val mutableResult = MutableStateFlow(current)
+
+    /**
+     * The delivered result: it changes only when the result changes (B04) and, with `notifyOnChangeProps`, only when
+     * a watched property changed (W3-14). Deliveries go through the client's [NotifyManager] (W3-12).
+     */
     public val result: StateFlow<QueryResult<R>> = mutableResult.asStateFlow()
+
+    /** The options given last. */
+    public val options: QueryOptions<T> get() = synchronized(lock) { currentOptions }
+
+    init {
+        client.queryCache.notify(QueryCacheEvent.ObserverResultsUpdated(query, this))
+    }
+
+    /** The latest result, also when [result] did not deliver it (notify batching or `notifyOnChangeProps`). */
+    public fun getCurrentResult(): QueryResult<R> = current
 
     internal val isEnabled: Boolean get() = resolved.isEnabled(query)
     internal val currentQuery: Query<T> get() = synchronized(lock) { query }
-    internal val currentOptions: ResolvedQueryOptions<T> get() = synchronized(lock) { resolved }
     internal val hasTimers: Boolean get() = synchronized(lock) { intervalJob != null || staleJob != null }
 
     internal fun staleTimeFor(q: Query<T>): StaleTime = resolved.staleTimeFor(q)
@@ -114,13 +136,16 @@ public class QueryObserver<T : Any, R>(
         val newQuery = client.buildQuery(newResolved)
         val (prevQuery, prevResolved, isSubscribed) = synchronized(lock) {
             val previous = Triple(query, resolved, subscribed)
-            this.options = options
+            if (options != currentOptions) optionsChanged = true
+            currentOptions = options
             this.select = select
             resolved = newResolved
             attachLocked(newQuery)
             previous
         }
         newQuery.updateOptions(newResolved)
+        val changed = synchronized(lock) { optionsChanged.also { optionsChanged = false } }
+        if (changed) client.queryCache.notify(QueryCacheEvent.ObserverOptionsUpdated(newQuery, this))
         if (isSubscribed) {
             if (newQuery !== prevQuery) {
                 prevQuery.removeObserver(this)
@@ -159,7 +184,50 @@ public class QueryObserver<T : Any, R>(
             deferred.join()
         }
         recompute() // also when not subscribed, the returned result is up to date
-        return result.value
+        return current
+    }
+
+    /**
+     * The result for [options] without subscribing (W3-13, TanStack `getOptimisticResult`), as the first frame of a
+     * screen would show it: when subscribing would fetch, it already shows the fetch (`isLoading` with no data). For
+     * this observer's own query it also becomes [getCurrentResult].
+     */
+    public fun getOptimisticResult(options: QueryOptions<T>): QueryResult<R> {
+        val opts = client.resolve(options)
+        val q = client.buildQuery(opts)
+        return synchronized(lock) {
+            val optimistic = !subscribed && shouldFetchOnMount(q, opts)
+            val r = computeResultFor(q, opts, optimistic)
+            if (q === query) current = r
+            r
+        }
+    }
+
+    /**
+     * Fetches the query for [options] and returns its result (W3-13, TanStack `fetchOptimistic`). It returns as soon
+     * as the fetch ends, or earlier when the query gets data while the fetch continues (for example from
+     * `setQueryData`). A failed fetch throws.
+     */
+    public suspend fun fetchOptimistic(options: QueryOptions<T>): QueryResult<R> {
+        val opts = client.resolve(options)
+        val q = client.buildQuery(opts)
+        val early = CompletableDeferred<Unit>()
+        val handle = client.queryCache.subscribe { event ->
+            if (event is QueryCacheEvent.Updated && event.query.queryHash == q.queryHash && q.state.value.data != null) {
+                early.complete(Unit)
+            }
+        }
+        try {
+            val fetch = q.fetch(opts)
+            select {
+                fetch.onJoin {}
+                early.onJoin {}
+            }
+            if (!early.isCompleted) fetch.await()
+        } finally {
+            handle.dispose()
+        }
+        return synchronized(lock) { computeResultFor(q, opts, optimistic = false) }
     }
 
     /**
@@ -167,7 +235,7 @@ public class QueryObserver<T : Any, R>(
      * it to rethrow the error to their error boundary.
      */
     public fun shouldThrowError(): Boolean {
-        val r = result.value
+        val r = current
         val error = r.error ?: return false
         val (q, opts) = synchronized(lock) { query to resolved }
         return r.isError && opts.shouldThrow(error, q)
@@ -254,13 +322,36 @@ public class QueryObserver<T : Any, R>(
     }
 
     private fun recompute() {
-        val isSubscribed = synchronized(lock) {
-            mutableResult.value = computeResult()
+        var changed = false
+        var notify = false
+        val (isSubscribed, q) = synchronized(lock) {
+            val prev = current
+            val next = computeResult()
+            current = next
+            changed = next != prev
+            if (changed && shouldNotify(prev, next)) {
+                toPublish = next
+                notify = true
+            }
             scheduleStaleTimer()
-            subscribed
+            subscribed to query
         }
         if (isSubscribed) updateInterval()
-        onResultChange?.invoke()
+        if (changed) client.queryCache.notify(QueryCacheEvent.ObserverResultsUpdated(q, this))
+        if (notify) client.notifyManager.schedule(::publish)
+    }
+
+    /** Delivers the latest notified result. */
+    private fun publish() {
+        mutableResult.value = synchronized(lock) { toPublish }
+        onPublish?.invoke()
+    }
+
+    /** W3-14: notify when a watched property changed; with `throwOnError`, also when the error changed. */
+    private fun shouldNotify(prev: QueryResult<R>, next: QueryResult<R>): Boolean {
+        val props = resolved.notifyOnChangeProps.resolve() as? NotifyOnChangeProps.Props ?: return true
+        if (resolved.throwOnErrorSet && prev.error != next.error) return true
+        return props.props.any { it.read(prev) != it.read(next) }
     }
 
     /** Re-emits when the data turns stale by time, so `isStale` stays true to the clock. */
@@ -313,9 +404,18 @@ public class QueryObserver<T : Any, R>(
         return outcome
     }
 
-    private fun computeResult(): QueryResult<R> {
-        val q = query
-        val s = q.state.value
+    private fun computeResult(): QueryResult<R> = computeResultFor(query, resolved, optimistic = false)
+
+    /** The result of [q] for [opts]; [optimistic] shows the fetch that subscribing would start (W3-13). */
+    private fun computeResultFor(q: Query<T>, opts: ResolvedQueryOptions<T>, optimistic: Boolean): QueryResult<R> {
+        var s = q.state.value
+        if (optimistic) {
+            s = s.copy(
+                fetchStatus = if (client.canStart(opts.networkMode)) FetchStatus.Fetching else FetchStatus.Paused,
+                status = if (s.data == null) QueryStatus.Pending else s.status,
+                error = if (s.data == null) null else s.error,
+            )
+        }
         var raw: T? = s.data
         var status = s.status
         var isPlaceholder = false
@@ -323,7 +423,7 @@ public class QueryObserver<T : Any, R>(
             lastDefinedData = raw
             lastQueryWithData = q
         } else if (s.status == QueryStatus.Pending) {
-            val placeholder = resolved.placeholderData?.let(::placeholderFor)
+            val placeholder = opts.placeholderData?.let(::placeholderFor)
             if (placeholder != null) {
                 raw = placeholder
                 status = QueryStatus.Success
@@ -345,7 +445,7 @@ public class QueryObserver<T : Any, R>(
                 isPlaceholder = false
             }
         }
-        val enabled = resolved.isEnabled(q)
+        val enabled = opts.isEnabled(q)
         val (mountData, mountErrors) = mountCounts
         return QueryResult(
             data = data,
@@ -357,7 +457,7 @@ public class QueryObserver<T : Any, R>(
             failureCount = s.failureCount,
             failureReason = s.failureReason,
             isPlaceholderData = isPlaceholder,
-            isStale = enabled && isStaleByTime(s, resolved.staleTimeFor(q), client.clock.now()), // D27
+            isStale = enabled && isStaleByTime(s, opts.staleTimeFor(q), client.clock.now()), // D27
             isFetched = s.dataUpdateCount > 0 || s.errorUpdateCount > 0,
             isFetchedAfterMount = s.dataUpdateCount > mountData || s.errorUpdateCount > mountErrors,
             isEnabled = enabled,

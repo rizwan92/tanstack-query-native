@@ -30,6 +30,9 @@ fun TestScope.testClient(
     focus: FocusManager = FocusManager(),
     online: OnlineManager = OnlineManager(),
     errorHandler: (Throwable) -> Unit = {},
+    queryCache: QueryCache = QueryCache(),
+    mutationCache: MutationCache = MutationCache(),
+    notify: NotifyManager = NotifyManager(),
 ): QueryClient = QueryClient(
     defaultOptions = defaults,
     clock = TestClock(testScheduler),
@@ -37,6 +40,9 @@ fun TestScope.testClient(
     onlineManager = online,
     scope = CoroutineScope(backgroundScope.coroutineContext + SupervisorJob(backgroundScope.coroutineContext.job)),
     errorHandler = errorHandler,
+    queryCache = queryCache,
+    mutationCache = mutationCache,
+    notifyManager = notify,
 )
 
 /** Advances virtual time by [ms] and runs everything due at the new time. */

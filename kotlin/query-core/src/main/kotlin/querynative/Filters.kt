@@ -31,8 +31,8 @@ public enum class RefetchType {
 public data class QueryFilters(
     /** Key to match: prefix by default, equality with [exact]. Null = every key. */
     val queryKey: QueryKey? = null,
-    /** Match [queryKey] exactly. */
-    val exact: Boolean = false,
+    /** Match [queryKey] exactly; null = prefix match (`QueryCache.find` treats null as exact, like TanStack). */
+    val exact: Boolean? = null,
     /** Active, inactive or all. */
     val type: QueryTypeFilter = QueryTypeFilter.All,
     /** Only stale (true) or only fresh (false) queries; null = both. */
@@ -44,7 +44,7 @@ public data class QueryFilters(
 ) {
     /** True when [query] passes every condition. */
     public fun matches(query: Query<*>): Boolean {
-        if (queryKey != null && !query.queryKey.matches(queryKey, exact)) return false
+        if (queryKey != null && !query.queryKey.matches(queryKey, exact == true)) return false
         when (type) {
             QueryTypeFilter.Active -> if (!query.isActive()) return false
             QueryTypeFilter.Inactive -> if (query.isActive()) return false
@@ -60,8 +60,8 @@ public data class QueryFilters(
 public data class MutationFilters(
     /** Mutation key to match: prefix by default, equality with [exact]. */
     val mutationKey: QueryKey? = null,
-    /** Match [mutationKey] exactly. */
-    val exact: Boolean = false,
+    /** Match [mutationKey] exactly; null = prefix match (`MutationCache.find` treats null as exact). */
+    val exact: Boolean? = null,
     /** Only mutations with this status. */
     val status: MutationStatus? = null,
     /** Any extra condition. */
@@ -71,7 +71,7 @@ public data class MutationFilters(
     public fun matches(mutation: Mutation<*, *, *>): Boolean {
         if (mutationKey != null) {
             val key = mutation.mutationKey ?: return false
-            if (!key.matches(mutationKey, exact)) return false
+            if (!key.matches(mutationKey, exact == true)) return false
         }
         if (status != null && mutation.state.value.status != status) return false
         return predicate?.invoke(mutation) ?: true

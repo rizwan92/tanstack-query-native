@@ -126,23 +126,29 @@ public class Query<T : Any> internal constructor(
     }
 
     internal fun updateOptions(newOptions: ResolvedQueryOptions<T>) {
-        write { setOptionsLocked(newOptions) }
+        write(null) { setOptionsLocked(newOptions) }
     }
 
-    /** Runs [block] under the lock, then tells observers and the client. */
-    private inline fun <R> write(block: () -> R): R {
+    /**
+     * Runs [block] under the lock, then tells observers, the client and, for an [action], the cache listeners
+     * ([QueryCacheEvent.Updated], W3-02), all in one notify batch.
+     */
+    private inline fun <R> write(action: QueryAction?, block: () -> R): R {
         val result = synchronized(lock, block)
-        notifyObservers()
+        notifyObservers(action)
         return result
     }
 
-    private fun notifyObservers() {
-        observersSnapshot().forEach { it.onQueryUpdate() }
-        client.notifyChange()
+    private fun notifyObservers(action: QueryAction?) {
+        client.notifyManager.batch {
+            observersSnapshot().forEach { it.onQueryUpdate() }
+            if (action != null) client.queryCache.notify(QueryCacheEvent.Updated(this, action))
+            client.notifyChange()
+        }
     }
 
     /** Applies [reducer] only if fetch [gen] is still the current one. */
-    private fun updateFetch(gen: Long, reducer: (QueryState<T>) -> QueryState<T>): Boolean = write {
+    private fun updateFetch(gen: Long, action: QueryAction, reducer: (QueryState<T>) -> QueryState<T>): Boolean = write(action) {
         if (gen != generation) return@write false
         mutableState.value = reducer(mutableState.value)
         true
@@ -151,12 +157,15 @@ public class Query<T : Any> internal constructor(
     // ---- observers and garbage collection ----
 
     internal fun addObserver(observer: QueryObserver<T, *>, newOptions: ResolvedQueryOptions<T>) {
-        write {
-            if (observer !in observers) observers += observer
+        val added = write(null) {
+            val isNew = observer !in observers
+            if (isNew) observers += observer
             gcJob?.cancel()
             gcJob = null
             setOptionsLocked(newOptions)
+            isNew
         }
+        if (added) client.queryCache.notify(QueryCacheEvent.ObserverAdded(this, observer))
     }
 
     internal fun removeObserver(observer: QueryObserver<T, *>) {
@@ -171,7 +180,8 @@ public class Query<T : Any> internal constructor(
             removedNow
         }
         if (!removedIt) return
-        notifyObservers()
+        notifyObservers(null)
+        client.queryCache.notify(QueryCacheEvent.ObserverRemoved(this, observer))
         if (cancelRun) cancel()
         scheduleGc()
     }
@@ -186,7 +196,7 @@ public class Query<T : Any> internal constructor(
                 client.clock.sleep(delayMs)
                 // A running fetch finishes first (B15); it reschedules collection when it ends.
                 val collect = synchronized(lock) { observers.isEmpty() && current == null && !removed }
-                if (collect) client.removeQuery(this@Query)
+                if (collect) client.queryCache.remove(this@Query)
             }
         }
     }
@@ -203,12 +213,13 @@ public class Query<T : Any> internal constructor(
         direction: FetchDirection? = null,
     ): Deferred<T> {
         var toStart: Job? = null
-        val deferred = write {
+        var started = false
+        val deferred = synchronized(lock) {
             if (newOptions != null) setOptionsLocked(newOptions)
             val running = current
             if (running != null && !cancelRefetch) {
                 running.retryStopped = false // D31: a joining caller wants the result, so retries continue
-                return@write running.deferred
+                return@synchronized running.deferred
             }
             running?.job?.cancel()
             val deferred = running?.deferred ?: CompletableDeferred()
@@ -230,8 +241,10 @@ public class Query<T : Any> internal constructor(
             gcJob?.cancel()
             gcJob = null
             toStart = job
+            started = true
             deferred
         }
+        notifyObservers(if (started) QueryAction.Fetch else null)
         toStart?.start()
         return deferred
     }
@@ -251,9 +264,11 @@ public class Query<T : Any> internal constructor(
                 canStart = { client.canStart(opts.networkMode) },
                 canContinue = { client.canContinue(opts.networkMode) },
                 awaitContinue = { client.awaitContinue(opts.networkMode) },
-                onPause = { updateFetch(gen) { it.copy(fetchStatus = FetchStatus.Paused) } },
-                onContinue = { updateFetch(gen) { it.copy(fetchStatus = FetchStatus.Fetching) } },
-                onFail = { count, error -> updateFetch(gen) { it.copy(failureCount = count, failureReason = error) } },
+                onPause = { updateFetch(gen, QueryAction.Pause) { it.copy(fetchStatus = FetchStatus.Paused) } },
+                onContinue = { updateFetch(gen, QueryAction.Continue) { it.copy(fetchStatus = FetchStatus.Fetching) } },
+                onFail = { count, error ->
+                    updateFetch(gen, QueryAction.Failed) { it.copy(failureCount = count, failureReason = error) }
+                },
                 mayRetry = { !run.retryStopped },
             ) {
                 opts.queryFn(QueryFunctionContext(client, queryKey, opts.meta, direction, mutableState.value.data, run.scratch))
@@ -261,7 +276,7 @@ public class Query<T : Any> internal constructor(
             // W2-13: equal data keeps the old instance. A throwing custom sharing function fails the fetch.
             val shared = opts.share(mutableState.value.data, data)
             val now = client.clock.now()
-            val won = finish(gen) {
+            val won = finish(gen, QueryAction.Success, { runCacheCallbacks(shared, null) }) {
                 it.copy(
                     data = shared,
                     dataUpdatedAt = now,
@@ -277,11 +292,11 @@ public class Query<T : Any> internal constructor(
             if (won) deferred.complete(shared)
         } catch (e: CancellationException) {
             // Cancelled by cancel()/restart (already handled) or by the client scope ending.
-            if (finish(gen) { revertedState(it) }) deferred.completeExceptionally(e)
+            if (finish(gen, QueryAction.SetState) { revertedState(it) }) deferred.completeExceptionally(e)
             throw e
         } catch (e: Throwable) {
             val now = client.clock.now()
-            val won = finish(gen) {
+            val won = finish(gen, QueryAction.Error, { runCacheCallbacks(null, e) }) {
                 it.copy(
                     error = e,
                     errorUpdatedAt = now,
@@ -298,11 +313,41 @@ public class Query<T : Any> internal constructor(
         }
     }
 
-    private fun finish(gen: Long, reducer: (QueryState<T>) -> QueryState<T>): Boolean = write {
-        if (gen != generation) return@write false
-        current = null
-        mutableState.value = reducer(mutableState.value)
-        true
+    /**
+     * Ends fetch [gen] if it is still the current one: writes the state, runs [beforeNotify] (the cache callbacks,
+     * W3-03), then notifies observers and cache listeners.
+     */
+    private fun finish(
+        gen: Long,
+        action: QueryAction,
+        beforeNotify: (() -> Unit)? = null,
+        reducer: (QueryState<T>) -> QueryState<T>,
+    ): Boolean {
+        val won = synchronized(lock) {
+            if (gen != generation) return@synchronized false
+            current = null
+            mutableState.value = reducer(mutableState.value)
+            true
+        }
+        if (!won) return false
+        beforeNotify?.invoke()
+        notifyObservers(action)
+        return true
+    }
+
+    /** W3-03: the query cache's `onSuccess`/`onError` then `onSettled`; a throwing callback goes to the error handler. */
+    private fun runCacheCallbacks(data: T?, error: Throwable?) {
+        val cache = client.queryCache
+        try {
+            if (error == null) {
+                if (data != null) cache.onSuccess?.invoke(data, this)
+            } else {
+                cache.onError?.invoke(error, this)
+            }
+            cache.onSettled?.invoke(data ?: if (error != null) mutableState.value.data else null, error, this)
+        } catch (e: Exception) {
+            client.errorHandler(e)
+        }
     }
 
     /** SPEC B16: data kept and success, or pending without data; idle; no error. */
@@ -318,16 +363,19 @@ public class Query<T : Any> internal constructor(
      * Cancels the running fetch, if any (B16). Callers waiting on it get the kept data when [resolveWithData] and the
      * query has data (D25), otherwise a [CancellationException].
      */
-    internal fun cancel(resolveWithData: Boolean = true) {
+    internal fun cancel(revert: Boolean = true, resolveWithData: Boolean = revert) {
         var run: FetchRun<T>? = null
         var kept: T? = null
-        write {
-            run = current ?: return@write
+        synchronized(lock) {
+            run = current ?: return@synchronized
             generation++
             current = null
-            mutableState.value = revertedState(mutableState.value)
+            // W3-09: without revert the state stays as it is at cancel time, only the fetch stops.
+            val s = mutableState.value
+            mutableState.value = if (revert) revertedState(s) else s.copy(fetchStatus = FetchStatus.Idle)
             kept = mutableState.value.data
         }
+        if (run != null) notifyObservers(QueryAction.SetState)
         run?.let {
             it.job.cancel()
             val data = kept
@@ -342,7 +390,7 @@ public class Query<T : Any> internal constructor(
 
     // ---- writes from the client ----
 
-    internal fun setData(data: T, updatedAt: Long) = write {
+    internal fun setData(data: T, updatedAt: Long) = write(QueryAction.Success) {
         val s = mutableState.value
         mutableState.value = s.copy(
             data = options.share(s.data, data),
@@ -354,14 +402,18 @@ public class Query<T : Any> internal constructor(
         )
     }
 
-    internal fun invalidate() = write {
-        val s = mutableState.value
-        if (!s.isInvalidated) mutableState.value = s.copy(isInvalidated = true)
+    internal fun invalidate() {
+        val changed = synchronized(lock) {
+            val s = mutableState.value
+            if (!s.isInvalidated) mutableState.value = s.copy(isInvalidated = true)
+            !s.isInvalidated
+        }
+        if (changed) notifyObservers(QueryAction.Invalidate)
     }
 
     internal fun reset() {
         cancel(resolveWithData = false)
-        write { mutableState.value = initialStateOf(options) }
+        write(QueryAction.SetState) { mutableState.value = initialStateOf(options) }
     }
 
     /** Called by the cache on removal: cancels and moves observers to a fresh entry (B29). */

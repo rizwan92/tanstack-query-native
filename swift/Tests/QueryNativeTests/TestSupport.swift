@@ -88,10 +88,18 @@ final class TestEnv {
     let client: QueryClient
 
     /// Tests default to `retry: 0`; tests about retries set it.
-    init(queries: QueryDefaults = QueryDefaults(retry: 0), mutations: MutationDefaults = MutationDefaults()) {
+    init(
+        queries: QueryDefaults = QueryDefaults(retry: 0),
+        mutations: MutationDefaults = MutationDefaults(),
+        queryCacheConfig: QueryCacheConfig = QueryCacheConfig(),
+        mutationCacheConfig: MutationCacheConfig = MutationCacheConfig(),
+        errorHandler: (@MainActor (any Error) -> Void)? = nil
+    ) {
         client = QueryClient(
             defaultOptions: DefaultOptions(queries: queries, mutations: mutations),
-            clock: clock, focusManager: focus, onlineManager: online
+            clock: clock, focusManager: focus, onlineManager: online,
+            queryCacheConfig: queryCacheConfig, mutationCacheConfig: mutationCacheConfig,
+            errorHandler: errorHandler
         )
     }
 
@@ -155,4 +163,31 @@ func countNotifications(_ cache: QueryCache) -> (Counter, QuerySubscription) {
     let counter = Counter()
     let subscription = cache.subscribe { counter.increment() }
     return (counter, subscription)
+}
+
+/// Records the kinds of a query cache's events.
+@MainActor
+func recordQueryEvents(_ cache: QueryCache) -> (Recorder<QueryCacheEvent>, QuerySubscription) {
+    let recorder = Recorder<QueryCacheEvent>()
+    let subscription = cache.subscribe { (event: QueryCacheEvent) in recorder.append(event) }
+    return (recorder, subscription)
+}
+
+/// Records a mutation cache's events.
+@MainActor
+func recordMutationEvents(_ cache: MutationCache) -> (Recorder<MutationCacheEvent>, QuerySubscription) {
+    let recorder = Recorder<MutationCacheEvent>()
+    let subscription = cache.subscribe { (event: MutationCacheEvent) in recorder.append(event) }
+    return (recorder, subscription)
+}
+
+/// Options for a query whose function sleeps `delay` ms on the clock, then returns `value`.
+func sleepingOptions<T: Sendable>(
+    _ key: QueryKey, _ clock: ManualQueryClock, delay: Int64 = 10, counter: Counter? = nil, _ value: T
+) -> QueryOptions<T> {
+    QueryOptions(queryKey: key, queryFn: { _ in
+        counter?.increment()
+        try await clock.sleep(milliseconds: delay)
+        return value
+    })
 }

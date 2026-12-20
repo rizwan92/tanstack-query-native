@@ -1,11 +1,14 @@
 package querynative
 
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertFalse
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /** Ports of TanStack `infiniteQueryObserver.test.tsx` (commit 40991b1). */
@@ -95,5 +98,42 @@ class TqInfiniteQueryObserverTest {
         observer.unsubscribe()
         assertEquals(InfiniteData(listOf(1), listOf(1)), observer.result.value.data)
         assertEquals(meta, seen)
+    }
+
+    @Test
+    fun TQ_infiniteQueryObserver_7_getOptimisticResultGivesTheInitialInfiniteState() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("infinite-observer", 7)
+        val options = InfiniteQueryOptions<Int, Int>(k, 1, { _, _, _, _ -> 2 }) { delay(10); 1 }
+        val observer = InfiniteQueryObserver(client, options)
+        val result = observer.getOptimisticResult(options.copy(throwOnError = true, refetchOnReconnect = RefetchMode.Never))
+        assertNull(result.data)
+        assertFalse(result.hasNextPage)
+        assertFalse(result.hasPreviousPage)
+        assertFalse(result.isFetchingNextPage)
+        assertFalse(result.isFetchingPreviousPage)
+        assertFalse(result.isError)
+        assertFalse(result.isRefetching)
+        // TanStack's test passes options without `_optimisticResults`, so it sees isFetching = false. Here the
+        // optimistic result always shows the fetch that subscribing starts (W3-13).
+        assertTrue(result.isFetching)
+    }
+
+    @Test
+    fun TQ_infiniteQueryObserver_8_fetchOptimisticUsesTheGivenInfiniteOptionsAfterTheQueryIsRecreated() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("infinite-observer", 8)
+        val observer = InfiniteQueryObserver(
+            client,
+            InfiniteQueryOptions<String, Int>(k, 0, { _, all, _, _ -> all.size }, staleTime = StaleTime.Infinite) { delay(10); "page-${it.pageParam}" },
+        )
+        observer.subscribe()
+        advance(10)
+        client.removeQueries(QueryFilters(queryKey = k))
+        client.queryCache.build(QueryOptions(k) { delay(10); "recreated-page" })
+        val pending = async { observer.fetchOptimistic(observer.options) }
+        advance(10)
+        assertEquals(InfiniteData(listOf("page-0"), listOf(0)), pending.await().data)
+        observer.unsubscribe()
     }
 }

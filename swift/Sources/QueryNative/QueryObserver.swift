@@ -62,7 +62,8 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
             lastData = data
             lastQuery = query
         }
-        self.result = computeResult(optimistic: true)
+        self.result = computeResult(query: query, resolved: resolved, optimistic: true)
+        client.queryCache.notify(QueryCacheEvent(kind: .observerResultsUpdated, query: query, observer: self))
     }
 
     /// True while the observer has at least one subscription.
@@ -109,14 +110,18 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
     }
 
     /// Replaces the options. A new key moves the observer to that query and applies the mount rule (B22).
+    /// W3-02: an `observerOptionsUpdated` cache event is sent when a value option changed (closures are not
+    /// compared).
     public func setOptions(_ newOptions: QueryOptions<Raw>) {
         let previous = resolved
         let wasEnabled = previous.isEnabled(query)
+        let changed = !newOptions.hasSameValues(as: options)
         options = newOptions
         resolved = client.resolve(newOptions)
         if resolved.queryHash != previous.queryHash {
             let old = query
             switchQuery(to: client.queryCache.build(resolved))
+            if changed { notifyOptionsUpdated() }
             if isAttached {
                 old.removeObserver(self)
                 query.setOptions(resolved)
@@ -127,6 +132,7 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
             updateInterval(force: true)
             return
         }
+        if changed { notifyOptionsUpdated() }
         if isAttached {
             query.setOptions(resolved)
             if !wasEnabled && resolved.isEnabled(query) && shouldFetchOnMount() {
@@ -135,6 +141,10 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
         }
         updateResult()
         updateInterval(force: wasEnabled != resolved.isEnabled(query))
+    }
+
+    private func notifyOptionsUpdated() {
+        client.queryCache.notify(QueryCacheEvent(kind: .observerOptionsUpdated, query: query, observer: self))
     }
 
     /// Replaces the options and the `select` transform (the new `select` runs again, W2-04).
@@ -183,6 +193,13 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
 
     /// W2-01/W2-02: a trigger never refetches a `static` query; function triggers are evaluated now.
     private func shouldFetch(on trigger: QueryOptionValue<RefetchTrigger, CachedQuery<Raw>>) -> Bool {
+        shouldFetch(on: trigger, query: query, resolved: resolved)
+    }
+
+    private func shouldFetch(
+        on trigger: QueryOptionValue<RefetchTrigger, CachedQuery<Raw>>,
+        query: CachedQuery<Raw>, resolved: ResolvedQueryOptions<Raw>
+    ) -> Bool {
         guard resolved.isEnabled(query) else { return false }
         let staleTime = resolved.staleTime(query)
         if staleTime == .static { return false }
@@ -195,11 +212,15 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
 
     /// W2-10: with `retryOnMount = false`, an errored query without data is not refetched on mount.
     private func shouldFetchOnMount() -> Bool {
+        shouldFetchOnMount(query: query, resolved: resolved)
+    }
+
+    private func shouldFetchOnMount(query: CachedQuery<Raw>, resolved: ResolvedQueryOptions<Raw>) -> Bool {
         guard resolved.isEnabled(query) else { return false }
         if query.state.data == nil {
             return !(query.state.status == .error && !resolved.retryOnMount)
         }
-        return shouldFetch(on: resolved.refetchOnMount)
+        return shouldFetch(on: resolved.refetchOnMount, query: query, resolved: resolved)
     }
 
     var isEnabled: Bool { resolved.isEnabled(query) }
@@ -268,12 +289,82 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
             lastData = data
             lastQuery = query
         }
-        let next = computeResult(optimistic: false)
+        let next = computeResult(query: query, resolved: resolved, optimistic: false)
         if !next.hasSameContent(as: result) {
+            let previous = result
             result = next
-            listeners.emit(next)
+            publish(next, previous: previous)
         }
         updateStaleTimer()
+    }
+
+    /// Tells listeners (filtered by `notifyOnChangeProps`, W3-14) and the cache, in one notify batch (W3-12).
+    private func publish(_ next: QueryResult<Data>, previous: QueryResult<Data>) {
+        let notifyManager = client.notifyManager
+        notifyManager.batch {
+            if shouldNotifyListeners(next, previous: previous) {
+                for listener in listeners.functions {
+                    notifyManager.schedule { listener(next) }
+                }
+            }
+            client.queryCache.notify(QueryCacheEvent(kind: .observerResultsUpdated, query: query, observer: self))
+        }
+    }
+
+    /// W3-14: with a property list, only a change of a listed property (plus `error` when `throwOnError` is set)
+    /// reaches listeners.
+    private func shouldNotifyListeners(_ next: QueryResult<Data>, previous: QueryResult<Data>) -> Bool {
+        guard case .properties(var properties) = resolved.notifyOnChangeProps.resolve() else { return true }
+        if case .value(false) = resolved.throwOnError {} else { properties.insert(.error) }
+        return properties.contains { next.differs(from: previous, in: $0) }
+    }
+
+    // MARK: Optimistic results (W3-13)
+
+    /// The result `options` would give now, without subscribing (the first frame of a screen). It shows the
+    /// fetch that subscribing would start. When `options` point at this observer's query, `result` is updated
+    /// to it (without telling listeners).
+    public func getOptimisticResult(_ options: QueryOptions<Raw>) -> QueryResult<Data> {
+        let resolved = client.resolve(options)
+        let target = client.queryCache.build(resolved)
+        let optimistic = computeResult(query: target, resolved: resolved, optimistic: true)
+        if target === query, !optimistic.hasSameContent(as: result) {
+            result = optimistic
+        }
+        return optimistic
+    }
+
+    /// Fetches the query for `options` (with these options, even if the cached query was re-created) and
+    /// returns its result: when the fetch ends, or earlier when data is written to the query meanwhile.
+    /// Throws the fetch error.
+    public func fetchOptimistic(_ options: QueryOptions<Raw>) async throws -> QueryResult<Data> {
+        let resolved = client.resolve(options)
+        let target = client.queryCache.build(resolved)
+        let task = target.fetch(options: resolved)
+        try await Self.waitForFetchOrData(target, task: task, cache: client.queryCache)
+        return computeResult(query: target, resolved: resolved, optimistic: false)
+    }
+
+    /// Ends when `task` ends (throwing its error) or when `query` gets a data write before that.
+    static func waitForFetchOrData(
+        _ query: CachedQuery<Raw>, task: Task<Raw, any Error>, cache: QueryCache
+    ) async throws {
+        let waiter = OnceContinuation()
+        let subscription = cache.subscribe { (event: QueryCacheEvent) in
+            guard event.query === query, event.action == .success else { return }
+            waiter.resume(with: .success(()))
+        }
+        defer { subscription.cancel() }
+        let fetchWatcher = Task { @MainActor in
+            do {
+                _ = try await task.value
+                waiter.resume(with: .success(()))
+            } catch {
+                waiter.resume(with: .failure(error))
+            }
+        }
+        defer { fetchWatcher.cancel() }
+        try await waiter.wait()
     }
 
     /// W2-04: runs `select` unless the data instance (same query and data generation; for placeholder data, data
@@ -303,15 +394,18 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
         return (outcome, at)
     }
 
-    private func computeResult(optimistic: Bool) -> QueryResult<Data> {
+    private func computeResult(
+        query: CachedQuery<Raw>, resolved: ResolvedQueryOptions<Raw>, optimistic: Bool
+    ) -> QueryResult<Data> {
         let state = query.state
+        let counts = query === self.query ? mountCounts : (data: 0, error: 0)
         var status = state.status
         var fetchStatus = state.fetchStatus
         var error = state.error
         var errorUpdatedAt = state.errorUpdatedAt
         var data: Data?
         var isPlaceholder = false
-        if optimistic, fetchStatus == .idle, shouldFetchOnMount() {
+        if optimistic, fetchStatus == .idle, shouldFetchOnMount(query: query, resolved: resolved) {
             fetchStatus = query.canFetch(networkMode: resolved.networkMode) ? .fetching : .paused
         }
         if let raw = state.data {
@@ -349,9 +443,9 @@ public final class QueryObserver<Raw: Sendable, Data: Sendable>: QueryObserverHa
             status: status,
             fetchStatus: fetchStatus,
             isPlaceholderData: isPlaceholder,
-            isStale: isResultStale,
+            isStale: resolved.isEnabled(query) && query.isStale(staleTime: resolved.staleTime(query)),
             isFetched: state.dataUpdateCount > 0 || state.errorUpdateCount > 0,
-            isFetchedAfterMount: state.dataUpdateCount > mountCounts.data || state.errorUpdateCount > mountCounts.error,
+            isFetchedAfterMount: state.dataUpdateCount > counts.data || state.errorUpdateCount > counts.error,
             isEnabled: resolved.isEnabled(query),
             isInvalidated: state.isInvalidated,
             fetchDirection: state.fetchDirection,

@@ -23,10 +23,17 @@ public final class MutationObserver<Data: Sendable, Variables: Sendable, Context
     }
 
     /// Replaces the options. A new `mutationKey` resets the observer to `idle`; otherwise a running
-    /// mutation uses the new hooks (D22). The next `mutate` uses all the new options.
+    /// mutation uses the new hooks (D22). The next `mutate` uses all the new options. Changed value options
+    /// send an `observerOptionsUpdated` cache event (W3-04).
     public func setOptions(_ options: MutationOptions<Data, Variables, Context>) {
         let keyChanged = options.mutationKey != self.options.mutationKey
+        let changed = !options.hasSameValues(as: self.options)
         self.options = options
+        if changed {
+            client.mutationCache.notify(
+                MutationCacheEvent(kind: .observerOptionsUpdated, mutation: current, observer: self)
+            )
+        }
         if keyChanged {
             reset()
         } else if let current, current.state.status == .pending {
@@ -34,10 +41,16 @@ public final class MutationObserver<Data: Sendable, Variables: Sendable, Context
         }
     }
 
-    /// Calls `listener` with every new state.
+    /// Calls `listener` with every new state. The first subscription attaches the observer to its latest
+    /// mutation; when the last one ends the observer detaches, so a finished mutation can be collected (W3-06).
+    @discardableResult
     public func subscribe(_ listener: @escaping @MainActor (MutationState<Data, Variables, Context>) -> Void) -> QuerySubscription {
         let id = listeners.add(listener)
-        return QuerySubscription { [weak self] in self?.listeners.remove(id) }
+        current?.addObserver(self)
+        return QuerySubscription { [weak self] in
+            guard let self, self.listeners.remove(id), self.listeners.isEmpty else { return }
+            self.current?.removeObserver(self)
+        }
     }
 
     /// The data of the latest run.
@@ -104,7 +117,7 @@ public final class MutationObserver<Data: Sendable, Variables: Sendable, Context
         let mutation = client.mutationCache.build(client.resolve(options))
         detach()
         current = mutation
-        mutation.observerCount += 1
+        mutation.addObserver(self)
         currentListener = mutation.addListener { [weak self, weak mutation] in
             guard let self, let mutation, self.current === mutation else { return }
             self.setState(mutation.state)
@@ -117,11 +130,14 @@ public final class MutationObserver<Data: Sendable, Variables: Sendable, Context
         if let id = currentListener { mutation.removeListener(id) }
         currentListener = nil
         current = nil
-        mutation.observerCount -= 1
+        mutation.removeObserver(self)
     }
 
     private func setState(_ newState: MutationState<Data, Variables, Context>) {
         state = newState
-        listeners.emit(newState)
+        let notifyManager = client.notifyManager
+        for listener in listeners.functions {
+            notifyManager.schedule { listener(newState) }
+        }
     }
 }

@@ -174,9 +174,9 @@ hydration #21 → SKIPPED: needs Wave 5 hydration
 infiniteQueryObserver #1 → SKIPPED: needs select on infinite queries (D16, not in SPEC §12)
 infiniteQueryObserver #2 → TQ_infiniteQueryObserver_2_metaIsPassedToTheQueryFn (select part not ported: D16)
 mutation #11 → TQ_mutation_11_retryWaitsWhileUnfocused
-mutationObserver #8 → SKIPPED: needs Wave 3 mutation cache that keeps finished mutations
-mutationObserver #9 → SKIPPED: needs Wave 3 mutation cache that keeps finished mutations
-mutationObserver #10 → SKIPPED: needs Wave 3 mutation cache that keeps finished mutations
+mutationObserver #8 → TQ_mutationObserver_8_newMetaLeavesASucceededMutationAlone (ported in Wave 3)
+mutationObserver #9 → TQ_mutationObserver_9_eachMutationKeepsTheMetaItRanWith (ported in Wave 3)
+mutationObserver #10 → TQ_mutationObserver_10_newMetaLeavesAFailedMutationAlone (ported in Wave 3)
 mutationObserver #11 → TQ_mutationObserver_11_newMetaReachesAPendingMutation
 queriesObserver #16 → SKIPPED: needs Wave 4 QueriesObserver
 queriesObserver #17 → SKIPPED: needs Wave 4 QueriesObserver
@@ -192,7 +192,7 @@ query #40 → TQ_query_40_initialDataUpdatedAtFunctionIsCalled
 query #48 → TQ_query_48_throwingStructuralSharingFailsTheFetch
 query #52 → TQ_query_52_initialDataFunctionIsCalledOnce
 queryCache #13 → TQ_queryCache_13_queryHashIsComputedFromTheKey
-queryCache #14 → SKIPPED: needs Wave 3 QueryCache.build with a queryHash option
+queryCache #14 → TQ_queryCache_14_buildUsesAGivenQueryHash (ported in Wave 3)
 queryClient #11 → SKIPPED: needs Wave 5 persister
 queryClient #13 → SKIPPED: needs Wave 5 persister
 queryClient #16 → TQ_queryClient_16_setQueryDataUsesTheDefaultKeyHashFunction
@@ -259,8 +259,8 @@ queryObserver #57 → TQ_queryObserver_57_staticQueriesAreNotStale
 queryObserver #61 → TQ_queryObserver_61_refetchOnFocusFunctionReturningTrueRefetchesStaleData
 queryObserver #62 → TQ_queryObserver_62_refetchOnFocusFunctionReturningFalseDoesNotRefetch
 queryObserver #63 → TQ_queryObserver_63_refetchOnFocusFunctionReturningAlwaysRefetchesFreshData
-queryObserver #67 → SKIPPED: needs Wave 3 notifyOnChangeProps (tracked props)
-queryObserver #68 → SKIPPED: needs Wave 3 notifyOnChangeProps (tracked props)
+queryObserver #67 → TQ_queryObserver_67_throwOnErrorAlsoWatchesTheError (explicit props list, W3-14) (ported in Wave 3)
+queryObserver #68 → TQ_queryObserver_68_withoutThrowOnErrorTheErrorIsNotWatched (explicit props list, W3-14) (ported in Wave 3)
 queryObserver #69 → TQ_queryObserver_69_retryOnMountFalseDoesNotRefetchAnErroredQuery
 queryObserver #70 → TQ_queryObserver_70_staticBlocksRefetchOnMountAlways
 queryObserver #71 → TQ_queryObserver_71_staticWithBackgroundErrorIsNotRefetchedOnFocus
@@ -294,3 +294,111 @@ query #55 → TQ_query_55_initialDataDoesNotCountAsADataUpdate (now also checks 
 queryClient #147 → TQ_queryClient_147_resetRefetchesQueriesMatchedByAStatePredicate (now uses retryOnMount = false)
 queryClient #148 → TQ_queryClient_148_resetRefetchesActiveQueriesOnly (now includes the skipToken observer)
 retryer #5 → TQ_retryer_5_defaultBackoffIsExponentialCappedAt30Seconds (now uses RetryPolicy.Always)
+
+## Wave 3
+
+Rows that needed SPEC §13 (W3-01…W3-14: query and mutation caches with events, notifyManager, Subscribable,
+setEventListener, getOptimisticResult/fetchOptimistic, notifyOnChangeProps, mutation gcTime and the new client
+methods). The W3 items have their own tests in `Wave3Test.kt`. Six Wave 2 SKIPPED lines above are now ported too
+(mutationObserver #8-#10, queryCache #14, queryObserver #67-#68).
+
+cacheGc #1 → TQ_cacheGc_1_clearCancelsAMutationTimer
+cacheGc #2 → TQ_cacheGc_2_removeCancelsAMutationTimer
+cacheGc #3 → TQ_cacheGc_3_resetAfterClearSchedulesNoMutationTimer (the observer subscribes: observers attach to a mutation only while subscribed)
+focusManager #1 → TQ_focusManager_1_replacingTheEventListenerRunsThePreviousCleanup
+focusManager #2 → TQ_focusManager_2_setupGetsTheFocusedSetter
+focusManager #7 → TQ_focusManager_7_cleanupRunsWhenTheLastListenerLeaves
+focusManager #8 → TQ_focusManager_8_setupIsKeptAfterTheLastListenerLeaves
+infiniteQueryObserver #7 → TQ_infiniteQueryObserver_7_getOptimisticResultGivesTheInitialInfiniteState (DIFFERS: isFetching is true, the optimistic result always shows the mount fetch)
+infiniteQueryObserver #8 → TQ_infiniteQueryObserver_8_fetchOptimisticUsesTheGivenInfiniteOptionsAfterTheQueryIsRecreated
+mutation #6 → TQ_mutation_6_addingAnObserverTwiceNotifiesOnce
+mutation #25 → TQ_mutation_25_throwingCacheOnSuccessRunsTheErrorPath
+mutation #27 → TQ_mutation_27_throwingCacheOnSettledRunsTheErrorPathAndOnSettledAgain
+mutation #29 → TQ_mutation_29_throwingErrorPathHooksAreAllReported
+mutation #30 → TQ_mutation_30_mutationStaysWhileAnotherObserverRemains
+mutationCache #1 → TQ_mutationCache_1_cacheOnErrorAndOnSettledRunOnAnError
+mutationCache #2 → TQ_mutationCache_2_errorCallbacksAreAwaited
+mutationCache #3 → TQ_mutationCache_3_cacheOnSuccessAndOnSettledRunOnSuccess
+mutationCache #4 → TQ_mutationCache_4_successCallbacksAreAwaited
+mutationCache #5 → TQ_mutationCache_5_cacheOnMutateRunsBeforeTheMutation
+mutationCache #6 → TQ_mutationCache_6_cacheOnMutateIsAwaited
+mutationCache #8 → TQ_mutationCache_8_findFiltersCorrectly
+mutationCache #9 → TQ_mutationCache_9_findAllFiltersCorrectly
+mutationCache #10 → TQ_mutationCache_10_unusedMutationIsRemovedAfterGcTime
+mutationCache #11 → TQ_mutationCache_11_mutationIsKeptWhileAnObserverIsSubscribed
+mutationCache #12 → TQ_mutationCache_12_pendingMutationIsCollectedAfterItSettles
+mutationCache #13 → TQ_mutationCache_13_callbacksRunWithGcTimeZero
+mutationCache #14 → TQ_mutationCache_14_clearNotifiesAfterEveryMutationIsGone
+mutationCache #15 → TQ_mutationCache_15_clearKeepsMutationsAddedByRemovalListeners
+mutationCache #16 → TQ_mutationCache_16_removeTakesOnlyTheTargetOutOfItsScope
+mutationCache #17 → TQ_mutationCache_17_removingTheOnlyScopedMutationDropsTheScope
+mutationCache #18 → TQ_mutationCache_18_removingAMissingMutationStillNotifies
+mutationObserver #2 → TQ_mutationObserver_2_unsubscribeLetsTheMutationBeCollected
+mutationObserver #5 → TQ_mutationObserver_5_resetLetsTheMutationBeCollected
+mutationObserver #7 → TQ_mutationObserver_7_newKeyLeavesTheExistingMutationAlone
+mutationObserver #16 → TQ_mutationObserver_16_sameOptionsSendNoOptionsEvent
+mutationObserver #17 → TQ_mutationObserver_17_constructionIsSilentNewOptionsNotify
+notifyManager #1 → TQ_notifyManager_1_defaultNotifyFunctionCallsTheCallback
+notifyManager #2 → TQ_notifyManager_2_nestedBatchesDeliverOnceAfterTheOutermost
+notifyManager #3 → TQ_notifyManager_3_customSchedulerIsUsed
+notifyManager #4 → TQ_notifyManager_4_notifiesWhenTheBatchThrows
+notifyManager #5 → TQ_notifyManager_5_customBatchNotifyFunctionWrapsTheBatch
+notifyManager #6 → TQ_notifyManager_6_batchCallsPassesTheArguments
+onlineManager #3 → TQ_onlineManager_3_setupGetsTheOnlineSetter
+onlineManager #4 → TQ_onlineManager_4_replacingTheEventListenerRunsThePreviousCleanup
+onlineManager #8 → TQ_onlineManager_8_cleanupRunsWhenTheLastListenerLeaves
+onlineManager #9 → TQ_onlineManager_9_setupIsKeptAfterTheLastListenerLeaves
+query #19 → TQ_query_19_aFetchStartedFromTheCacheOnSuccessIsANewFetch
+queryCache #1 → TQ_queryCache_1_addedEventCarriesTheQuery
+queryCache #2 → TQ_queryCache_2_listenersHearANewQuery
+queryCache #3 → TQ_queryCache_3_eventsUpToTheQueryTurningStale
+queryCache #4 → TQ_queryCache_4_eventCarriesTheQueryOfAFetch
+queryCache #5 → TQ_queryCache_5_addedEventForAQueryWithInitialData
+queryCache #6 → TQ_queryCache_6_listenerCanLimitTheCacheSize
+queryCache #7 → TQ_queryCache_7_findMatchesTheExactKey
+queryCache #8 → TQ_queryCache_8_findWithExactFalseMatchesAPrefix
+queryCache #11 → TQ_queryCache_11_cacheOnErrorAndOnSettledRunOnAnError
+queryCache #12 → TQ_queryCache_12_cacheOnSuccessAndOnSettledRunOnSuccess
+queryClient #9 → TQ_queryClient_9_setQueryDefaultsReplacesTheEntryForTheSameKey
+queryClient #10 → TQ_queryClient_10_clientDefaultsAreMergedIntoTheOptions
+queryClient #12 → TQ_queryClient_12_defaultQueryOptionsLeavesNetworkModeUnset
+queryClient #27 → TQ_queryClient_27_setQueriesDataUpdatesEveryMatchingQuery
+queryClient #28 → TQ_queryClient_28_setQueriesDataAcceptsFilters
+queryClient #29 → TQ_queryClient_29_setQueriesDataCreatesNoQuery
+queryClient #38 → TQ_queryClient_38_ensureQueryDataRevalidatesStaleDataInTheBackground
+queryClient #45 → TQ_queryClient_45_ensureInfiniteQueryDataReturnsCachedData
+queryClient #46 → TQ_queryClient_46_ensureInfiniteQueryDataFetchesWhenMissing
+queryClient #47 → TQ_queryClient_47_ensureInfiniteQueryDataRevalidatesStaleDataInTheBackground
+queryClient #50 → TQ_queryClient_50_getQueriesDataReturnsEveryMatch
+queryClient #51 → TQ_queryClient_51_getQueriesDataIsEmptyWithoutMatches
+queryClient #52 → TQ_queryClient_52_getQueriesDataAcceptsFilters
+queryClient #99 → TQ_queryClient_99_prefetchInfiniteQueryCachesTheFirstPage
+queryClient #100 → TQ_queryClient_100_prefetchInfiniteQueryLoadsSeveralPages
+queryClient #101 → TQ_queryClient_101_prefetchStopsWhenGetNextPageParamGivesNull
+queryClient #104 → TQ_queryClient_104_fetchInfiniteQueryLoadsSeveralPages
+queryClient #105 → TQ_queryClient_105_fetchInfiniteQueryStopsWhenGetNextPageParamGivesNull
+queryClient #114 → TQ_queryClient_114_cancelWithoutRevertKeepsTheState (kept difference D30: revert = false keeps the success status, no CancelledError)
+queryClient #144 → TQ_queryClient_144_resetNotifiesListeners
+queryClient #159 → TQ_queryClient_159_setMutationDefaultsReplacesTheEntryForTheSameKey
+queryClient #160 → TQ_queryClient_160_getMutationDefaultsReturnsOnlyMatchingDefaults
+queryObserver #39 → TQ_queryObserver_39_notifyOnChangePropsFunctionNotifiesWhenAWatchedPropChanged
+queryObserver #40 → TQ_queryObserver_40_notifyOnChangePropsFunctionIsSilentWhenWatchedPropsDidNotChange
+queryObserver #52 → TQ_queryObserver_52_setOptionsNotifiesCacheListeners
+queryObserver #64 → TQ_queryObserver_64_fetchOptimisticFetchesAndReturnsTheResult
+queryObserver #65 → TQ_queryObserver_65_fetchOptimisticUsesTheGivenQueryFnAfterTheQueryIsRecreated
+queryObserver #66 → TQ_queryObserver_66_fetchOptimisticReturnsCachedDataWhileTheFetchContinues
+queryObserver #76 → TQ_queryObserver_76_getOptimisticResultUpdatesTheCurrentResult
+subscribable #1 → TQ_subscribable_1_onSubscribeRunsWhenAListenerSubscribes
+subscribable #2 → TQ_subscribable_2_onSubscribeRunsOncePerSubscribeCall
+subscribable #3 → TQ_subscribable_3_onUnsubscribeRunsWhenAListenerLeaves
+subscribable #4 → TQ_subscribable_4_noListenersAtFirst
+subscribable #5 → TQ_subscribable_5_hasListenersWhileSubscribed
+subscribable #6 → TQ_subscribable_6_noListenersAfterTheLastLeaves
+subscribable #7 → TQ_subscribable_7_stillHasListenersWhileOneRemains
+
+Still not ported after Wave 3 (each needs a later wave):
+- Wave 4 QueriesObserver / combine: queriesObserver #1-#15, #21-#30 (#16-#20 listed under Wave 2).
+- Wave 5 hydration and persister: hydration (28 rows), mutation #5, #34, query #15, #49, queryClient #155,
+  infiniteQueryBehavior #10, queryObserver #73 (isRestoring).
+- Wave 6 streamedQuery: streamedQuery (21 rows).
+- infiniteQueryObserver #1 stays skipped (D16, select on infinite queries).

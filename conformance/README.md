@@ -43,7 +43,7 @@ The others are skipped as kept differences (D30) or as impossible in one languag
 - `queryHash` and `queryKeyHashFn` (3).
 - Rejecting negative durations (1).
 
-**Wave 3: cache API**
+**Wave 3: cache API. Done:** Kotlin 455 tests, Swift 450.
 - Public `QueryCache`/`MutationCache` with `find`, `findAll`, `getAll`, `remove` and `clear` (6).
 - Cache event subscriptions (14).
 - Global `onSuccess`/`onError`/`onSettled`/`onMutate` callbacks on both caches (12).

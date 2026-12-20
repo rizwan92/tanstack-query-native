@@ -12,6 +12,7 @@ import kotlin.test.Test
 import kotlin.test.assertEquals
 import kotlin.test.assertFailsWith
 import kotlin.test.assertFalse
+import kotlin.test.assertNotNull
 import kotlin.test.assertNull
 import kotlin.test.assertSame
 import kotlin.test.assertTrue
@@ -995,5 +996,233 @@ class TqQueryClientTest {
         assertEquals(0, calls)
         assertEquals(0, client.getQueryData<Int>(key))
         observer.unsubscribe()
+    }
+
+    // ---- Wave 3: cache API ----
+
+    @Test
+    fun TQ_queryClient_9_setQueryDefaultsReplacesTheEntryForTheSameKey() = runTest {
+        val client = testClient()
+        client.setQueryDefaults(key, QueryDefaults(queryFn = { "data" }))
+        client.setQueryDefaults(key, QueryDefaults(retry = RetryPolicy.Never))
+        val defaults = client.getQueryDefaults(key)
+        assertSame(RetryPolicy.Never, defaults.retry)
+        assertNull(defaults.queryFn)
+    }
+
+    @Test
+    fun TQ_queryClient_10_clientDefaultsAreMergedIntoTheOptions() = runTest {
+        val queryFn: suspend (QueryFunctionContext) -> Any = { "data" }
+        val client = testClient(defaults = DefaultOptions(queries = QueryDefaults(queryFn = queryFn)))
+        assertNotNull(client.defaultQueryOptions(QueryOptions<String>(key)).queryFn)
+        assertEquals("data", client.fetchQuery(QueryOptions<String>(key)))
+    }
+
+    @Test
+    fun TQ_queryClient_12_defaultQueryOptionsLeavesNetworkModeUnset() = runTest {
+        val client = testClient(defaults = DefaultOptions(queries = QueryDefaults(staleTime = StaleTime(1000.milliseconds))))
+        assertNull(client.defaultQueryOptions(QueryOptions<String>(key)).networkMode)
+    }
+
+    @Test
+    fun TQ_queryClient_27_setQueriesDataUpdatesEveryMatchingQuery() = runTest {
+        val client = testClient()
+        client.setQueryData<Int>(queryKeyOf("key", 1)) { 1 }
+        client.setQueryData<Int>(queryKeyOf("key", 2)) { 2 }
+        val result = client.setQueriesData<Int>(QueryFilters(queryKey = queryKeyOf("key"))) { old -> old?.plus(5) }
+        assertEquals(listOf(queryKeyOf("key", 1) to 6, queryKeyOf("key", 2) to 7), result)
+        assertEquals(6, client.getQueryData<Int>(queryKeyOf("key", 1)))
+        assertEquals(7, client.getQueryData<Int>(queryKeyOf("key", 2)))
+    }
+
+    @Test
+    fun TQ_queryClient_28_setQueriesDataAcceptsFilters() = runTest {
+        val client = testClient()
+        client.setQueryData<Int>(queryKeyOf("key", 1)) { 1 }
+        client.setQueryData<Int>(queryKeyOf("key", 2)) { 2 }
+        val query1 = client.queryCache.find(QueryFilters(queryKey = queryKeyOf("key", 1)))
+        val result = client.setQueriesData<Int>(QueryFilters(predicate = { it === query1 })) { old -> old!! + 5 }
+        assertEquals(listOf(queryKeyOf("key", 1) to 6), result)
+        assertEquals(6, client.getQueryData<Int>(queryKeyOf("key", 1)))
+        assertEquals(2, client.getQueryData<Int>(queryKeyOf("key", 2)))
+    }
+
+    @Test
+    fun TQ_queryClient_29_setQueriesDataCreatesNoQuery() = runTest {
+        val client = testClient()
+        val result = client.setQueriesData<String>(QueryFilters(queryKey = queryKeyOf("key"))) { "data" }
+        assertTrue(result.isEmpty())
+        assertNull(client.getQueryData<String>(queryKeyOf("key")))
+    }
+
+    @Test
+    fun TQ_queryClient_38_ensureQueryDataRevalidatesStaleDataInTheBackground() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("client", 38, "id")
+        client.setQueryData<String>(k) { "old" }
+        val options = QueryOptions(k) { delay(10); "new" }
+        assertEquals("old", client.ensureQueryData(options, revalidateIfStale = true))
+        advance(20)
+        assertEquals("new", client.ensureQueryData(options, revalidateIfStale = true))
+    }
+
+    private fun infinite(k: QueryKey, queryFn: suspend (PageContext<Int>) -> String) =
+        InfiniteQueryOptions(queryKey = k, initialPageParam = 1, getNextPageParam = { _: String, _, _, _ -> null }, queryFn = queryFn)
+
+    @Test
+    fun TQ_queryClient_45_ensureInfiniteQueryDataReturnsCachedData() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("client", 45, "id")
+        client.setQueryData<InfiniteData<String, Int>>(k) { InfiniteData(listOf("bar"), listOf(0)) }
+        assertEquals(InfiniteData(listOf("bar"), listOf(0)), client.ensureInfiniteQueryData(infinite(k) { "data" }))
+    }
+
+    @Test
+    fun TQ_queryClient_46_ensureInfiniteQueryDataFetchesWhenMissing() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("client", 46, "id")
+        assertEquals(InfiniteData(listOf("data"), listOf(1)), client.ensureInfiniteQueryData(infinite(k) { "data" }))
+    }
+
+    @Test
+    fun TQ_queryClient_47_ensureInfiniteQueryDataRevalidatesStaleDataInTheBackground() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("client", 47, "id")
+        client.setQueryData<InfiniteData<String, Int>>(k) { InfiniteData(listOf("old"), listOf(0)) }
+        val options = infinite(k) { delay(10); "new" }
+        assertEquals(InfiniteData(listOf("old"), listOf(0)), client.ensureInfiniteQueryData(options, revalidateIfStale = true))
+        advance(20)
+        assertEquals(InfiniteData(listOf("new"), listOf(0)), client.ensureInfiniteQueryData(options, revalidateIfStale = true))
+    }
+
+    @Test
+    fun TQ_queryClient_50_getQueriesDataReturnsEveryMatch() = runTest {
+        val client = testClient()
+        val k1 = queryKeyOf("client", 50, "a")
+        val k2 = queryKeyOf("client", 50, "b")
+        client.setQueryData<Int>(k1 + 1) { 1 }
+        client.setQueryData<Int>(k1 + 2) { 2 }
+        client.setQueryData<Int>(k2 + 2) { 2 }
+        assertEquals(listOf<Pair<QueryKey, Any?>>((k1 + 1) to 1, (k1 + 2) to 2), client.getQueriesData(QueryFilters(queryKey = k1)))
+    }
+
+    @Test
+    fun TQ_queryClient_51_getQueriesDataIsEmptyWithoutMatches() = runTest {
+        assertTrue(testClient().getQueriesData(QueryFilters(queryKey = key)).isEmpty())
+    }
+
+    @Test
+    fun TQ_queryClient_52_getQueriesDataAcceptsFilters() = runTest {
+        val client = testClient()
+        client.setQueryData<Int>(queryKeyOf("key", 1)) { 1 }
+        client.setQueryData<Int>(queryKeyOf("key", 2)) { 2 }
+        val query1 = client.queryCache.find(QueryFilters(queryKey = queryKeyOf("key", 1)))
+        assertEquals(listOf<Pair<QueryKey, Any?>>(queryKeyOf("key", 1) to 1), client.getQueriesData(QueryFilters(predicate = { it === query1 })))
+    }
+
+    private fun paged(k: QueryKey, pages: Int?, counter: IntArray? = null) = InfiniteQueryOptions<String, Int>(
+        queryKey = k,
+        initialPageParam = 10,
+        getNextPageParam = { _, _, last, _ ->
+            if (counter != null) {
+                counter[0]++
+                if (last >= 20) null else last + 5
+            } else {
+                last + 5
+            }
+        },
+        pages = pages,
+    ) { "${it.pageParam}" }
+
+    @Test
+    fun TQ_queryClient_99_prefetchInfiniteQueryCachesTheFirstPage() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("client", 99)
+        client.prefetchInfiniteQuery(InfiniteQueryOptions<Int, Int>(k, 10, { _, _, _, _ -> null }) { it.pageParam })
+        assertEquals(InfiniteData(listOf(10), listOf(10)), client.getQueryData<InfiniteData<Int, Int>>(k))
+    }
+
+    @Test
+    fun TQ_queryClient_100_prefetchInfiniteQueryLoadsSeveralPages() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("client", 100)
+        client.prefetchInfiniteQuery(paged(k, pages = 3))
+        assertEquals(InfiniteData(listOf("10", "15", "20"), listOf(10, 15, 20)), client.getQueryData<InfiniteData<String, Int>>(k))
+    }
+
+    @Test
+    fun TQ_queryClient_101_prefetchStopsWhenGetNextPageParamGivesNull() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("client", 101)
+        val count = intArrayOf(0)
+        client.prefetchInfiniteQuery(paged(k, pages = 5, counter = count))
+        assertEquals(InfiniteData(listOf("10", "15", "20"), listOf(10, 15, 20)), client.getQueryData<InfiniteData<String, Int>>(k))
+        assertEquals(3, count[0])
+    }
+
+    @Test
+    fun TQ_queryClient_104_fetchInfiniteQueryLoadsSeveralPages() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("client", 104)
+        runCatching { client.fetchInfiniteQuery(paged(k, pages = 3)) }
+        assertEquals(InfiniteData(listOf("10", "15", "20"), listOf(10, 15, 20)), client.getQueryData<InfiniteData<String, Int>>(k))
+    }
+
+    @Test
+    fun TQ_queryClient_105_fetchInfiniteQueryStopsWhenGetNextPageParamGivesNull() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("client", 105)
+        val count = intArrayOf(0)
+        runCatching { client.fetchInfiniteQuery(paged(k, pages = 5, counter = count)) }
+        assertEquals(InfiniteData(listOf("10", "15", "20"), listOf(10, 15, 20)), client.getQueryData<InfiniteData<String, Int>>(k))
+        assertEquals(3, count[0])
+    }
+
+    @Test
+    fun TQ_queryClient_114_cancelWithoutRevertKeepsTheState() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("client", 114)
+        client.fetchQuery(QueryOptions(k) { "data" })
+        launch { runCatching { client.fetchQuery(QueryOptions(k) { delay(1000); "data2" }) } }
+        advance(10)
+        client.cancelQueries(QueryFilters(queryKey = k), revert = false)
+        val state = client.getQueryState<String>(k)!!
+        // TanStack leaves status `error` with a CancelledError; D30 keeps no CancelledError, so the state stays success.
+        assertEquals(QueryStatus.Success, state.status)
+        assertEquals(FetchStatus.Idle, state.fetchStatus)
+        assertNull(state.error)
+    }
+
+    @Test
+    fun TQ_queryClient_144_resetNotifiesListeners() = runTest {
+        val client = testClient()
+        val k = queryKeyOf("client", 144)
+        client.fetchQuery(QueryOptions(k) { "data" })
+        val events = mutableListOf<QueryCacheEvent>()
+        client.queryCache.subscribe { events += it }
+        client.resetQueries(QueryFilters(queryKey = k))
+        val query = client.queryCache.find(QueryFilters(queryKey = k))!!
+        assertEquals(QueryCacheEvent.Updated(query, QueryAction.SetState), events.first())
+    }
+
+    @Test
+    fun TQ_queryClient_159_setMutationDefaultsReplacesTheEntryForTheSameKey() = runTest {
+        val client = testClient()
+        client.setMutationDefaults(key, MutationOptions<String, Unit, Unit>(mutationFn = { "data" }))
+        client.setMutationDefaults(key, MutationOptions<Any?, Any?, Any?>(retry = RetryPolicy.Never))
+        val defaults = client.getMutationDefaults(key)
+        assertSame(RetryPolicy.Never, defaults.retry)
+        assertNull(defaults.mutationFn)
+    }
+
+    @Test
+    fun TQ_queryClient_160_getMutationDefaultsReturnsOnlyMatchingDefaults() = runTest {
+        val client = testClient()
+        val retry1 = RetryPolicy.times(1)
+        val retry2 = RetryPolicy.times(2)
+        client.setMutationDefaults(key1, MutationOptions<Any?, Any?, Any?>(retry = retry1))
+        client.setMutationDefaults(key2, MutationOptions<Any?, Any?, Any?>(retry = retry2))
+        assertSame(retry1, client.getMutationDefaults(key1).retry)
+        assertSame(retry2, client.getMutationDefaults(key2).retry)
     }
 }

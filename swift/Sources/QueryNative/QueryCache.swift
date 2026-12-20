@@ -15,8 +15,8 @@ public enum QueryTypeFilter: Sendable, Hashable {
 public struct QueryFilters: Sendable {
     /// Key prefix (or the exact key with `exact`). `nil` = every key.
     public var queryKey: QueryKey?
-    /// Match only the equal key.
-    public var exact: Bool
+    /// Match only the equal key. `nil` = not set: `find` matches exactly, everything else by prefix.
+    public var exact: Bool?
     /// Observer state. `nil` = every query.
     public var type: QueryTypeFilter?
     /// Match only stale (`true`) or fresh (`false`) queries.
@@ -29,7 +29,7 @@ public struct QueryFilters: Sendable {
     /// Creates filters; with no arguments they match every query.
     public init(
         queryKey: QueryKey? = nil,
-        exact: Bool = false,
+        exact: Bool? = nil,
         type: QueryTypeFilter? = nil,
         stale: Bool? = nil,
         fetchStatus: FetchStatus? = nil,
@@ -43,11 +43,12 @@ public struct QueryFilters: Sendable {
         self.predicate = predicate
     }
 
-    /// True when `query` meets every condition (`defaultType` is used when `type` is nil).
+    /// True when `query` meets every condition (`defaultType` is used when `type` is nil, `defaultExact`
+    /// when `exact` is nil).
     @MainActor
-    public func matches(_ query: any AnyQuery, defaultType: QueryTypeFilter = .all) -> Bool {
+    public func matches(_ query: any AnyQuery, defaultType: QueryTypeFilter = .all, defaultExact: Bool = false) -> Bool {
         if let key = queryKey {
-            if exact ? query.queryKey != key : !query.queryKey.starts(with: key) { return false }
+            if exact ?? defaultExact ? query.queryKey != key : !query.queryKey.starts(with: key) { return false }
         }
         switch type ?? defaultType {
         case .active: if !query.isActive { return false }
@@ -61,25 +62,37 @@ public struct QueryFilters: Sendable {
     }
 }
 
-/// All cached queries of a client.
+/// All cached queries of a client (W3-01), in the order they were added.
 @MainActor
 @Observable
 public final class QueryCache {
     private var entries: [String: any ManagedQuery] = [:]
-    @ObservationIgnored private let listeners = ListenerSet<Void>()
+    private var order: [String] = []
+    @ObservationIgnored private let listeners = ListenerSet<QueryCacheEvent>()
     @ObservationIgnored let clock: any QueryClock
     @ObservationIgnored let focusManager: FocusManager
     @ObservationIgnored let onlineManager: OnlineManager
+    @ObservationIgnored let notifyManager: NotifyManager
     @ObservationIgnored weak var client: QueryClient?
+    /// Callbacks for every query (W3-03).
+    @ObservationIgnored public var config: QueryCacheConfig
 
-    init(clock: any QueryClock, focusManager: FocusManager, onlineManager: OnlineManager) {
+    init(
+        clock: any QueryClock, focusManager: FocusManager, onlineManager: OnlineManager,
+        notifyManager: NotifyManager, config: QueryCacheConfig
+    ) {
         self.clock = clock
         self.focusManager = focusManager
         self.onlineManager = onlineManager
+        self.notifyManager = notifyManager
+        self.config = config
     }
 
-    /// Every cached query.
-    public var queries: [any AnyQuery] { Array(entries.values) }
+    /// Every cached query, oldest first.
+    public var queries: [any AnyQuery] { order.compactMap { entries[$0] } }
+
+    /// Every cached query, oldest first (TanStack `getAll`).
+    public func getAll() -> [any AnyQuery] { queries }
 
     /// The hash of `key` under the client's `queryKeyHashFn` defaults (W2-14).
     func hash(_ key: QueryKey) -> String {
@@ -89,6 +102,15 @@ public final class QueryCache {
     /// The query with exactly this key (hashed with the matching `queryKeyHashFn` default), if cached.
     public func find(_ key: QueryKey) -> (any AnyQuery)? { entries[hash(key)] }
 
+    /// The first query matching `filters` (W3-01). `exact` defaults to true here, as in TanStack.
+    public func find(_ filters: QueryFilters) -> (any AnyQuery)? {
+        if let key = filters.queryKey, filters.exact ?? true {
+            guard let query = entries[hash(key)], filters.matches(query, defaultExact: true) else { return nil }
+            return query
+        }
+        return managedQueries.first { filters.matches($0, defaultExact: true) }
+    }
+
     /// The query with this hash, if cached (W2-14).
     public func find(queryHash: String) -> (any AnyQuery)? { entries[queryHash] }
 
@@ -97,10 +119,29 @@ public final class QueryCache {
         entries[hash(key)] as? CachedQuery<T>
     }
 
-    /// Calls `listener` after any query is added, removed or changed.
-    public func subscribe(_ listener: @escaping @MainActor () -> Void) -> QuerySubscription {
-        let id = listeners.add { _ in listener() }
+    /// Every query matching `filters` (by key prefix unless `exact`), oldest first (W3-01).
+    public func findAll(_ filters: QueryFilters = QueryFilters()) -> [any AnyQuery] {
+        findAllManaged(filters)
+    }
+
+    /// W3-02: calls `listener` with every cache event. Cancel the returned subscription to stop.
+    @discardableResult
+    public func subscribe(_ listener: @escaping @MainActor (QueryCacheEvent) -> Void) -> QuerySubscription {
+        let id = listeners.add(listener)
         return QuerySubscription { [weak self] in self?.listeners.remove(id) }
+    }
+
+    /// Calls `listener` after every cache event (any query added, removed or changed).
+    @discardableResult
+    public func subscribe(_ listener: @escaping @MainActor () -> Void) -> QuerySubscription {
+        subscribe { (_: QueryCacheEvent) in listener() }
+    }
+
+    /// Gets the query for `options`, or creates it (W3-01). Options are resolved with the client defaults.
+    /// One key must always hold one data type.
+    public func build<T: Sendable>(_ options: QueryOptions<T>) -> CachedQuery<T> {
+        guard let client else { preconditionFailure("QueryCache used after its QueryClient was released") }
+        return build(client.resolve(options))
     }
 
     func build<T: Sendable>(_ options: ResolvedQueryOptions<T>) -> CachedQuery<T> {
@@ -115,35 +156,50 @@ public final class QueryCache {
             options: options, clock: clock, focusManager: focusManager, onlineManager: onlineManager, cache: self
         )
         entries[options.queryHash] = query
+        order.append(options.queryHash)
         query.scheduleGc()
-        notify()
+        notify(QueryCacheEvent(kind: .added, query: query))
         return query
     }
 
-    func remove(_ query: any ManagedQuery) {
-        guard let existing = entries[query.queryHash], existing === query else { return }
+    /// Removes `query` (W3-01): its fetch is cancelled and its observers move to a fresh query.
+    /// A query that is no longer the cached instance for its hash is left alone.
+    public func remove(_ query: any AnyQuery) {
+        guard let managed = query as? any ManagedQuery, let existing = entries[query.queryHash],
+              existing === managed else { return }
         entries[query.queryHash] = nil
-        notify()
-        query.destroy()
+        order.removeAll { $0 == query.queryHash }
+        notify(QueryCacheEvent(kind: .removed, query: managed))
+        managed.destroy()
     }
 
-    func findAll(_ filters: QueryFilters, defaultType: QueryTypeFilter = .all) -> [any ManagedQuery] {
-        entries.values.filter { filters.matches($0, defaultType: defaultType) }
+    /// Removes every query (W3-01).
+    public func clear() {
+        notifyManager.batch {
+            for query in managedQueries { remove(query) }
+        }
     }
 
-    func notify() {
-        listeners.emit(())
+    var managedQueries: [any ManagedQuery] { order.compactMap { entries[$0] } }
+
+    func findAllManaged(_ filters: QueryFilters, defaultType: QueryTypeFilter = .all) -> [any ManagedQuery] {
+        managedQueries.filter { filters.matches($0, defaultType: defaultType) }
+    }
+
+    /// Sends `event` to every listener through the notify manager (W3-12).
+    func notify(_ event: QueryCacheEvent) {
+        notifyManager.batch {
+            for listener in listeners.functions {
+                notifyManager.schedule { listener(event) }
+            }
+        }
     }
 
     func onFocus() {
-        for query in Array(entries.values) { query.onFocus() }
+        for query in managedQueries { query.onFocus() }
     }
 
     func onOnline() {
-        for query in Array(entries.values) { query.onOnline() }
-    }
-
-    func clear() {
-        for query in Array(entries.values) { remove(query) }
+        for query in managedQueries { query.onOnline() }
     }
 }

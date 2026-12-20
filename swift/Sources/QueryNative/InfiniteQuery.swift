@@ -85,6 +85,8 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
     public var retryOnMount: Bool?
     /// See `QueryOptions.meta`; also passed to `queryFn` (W2-06).
     public var meta: QueryMeta?
+    /// See `QueryOptions.notifyOnChangeProps` (W3-14).
+    public var notifyOnChangeProps: NotifyOnChangeProps?
 
     /// Creates infinite query options.
     public init(
@@ -108,6 +110,7 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
         refetchIntervalInBackground: Bool? = nil,
         retryOnMount: Bool? = nil,
         meta: QueryMeta? = nil,
+        notifyOnChangeProps: NotifyOnChangeProps? = nil,
         queryFn: @escaping @Sendable (InfiniteQueryFunctionContext<Param>) async throws -> Page
     ) {
         self.queryKey = queryKey
@@ -131,6 +134,7 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
         self.refetchIntervalInBackground = refetchIntervalInBackground
         self.retryOnMount = retryOnMount
         self.meta = meta
+        self.notifyOnChangeProps = notifyOnChangeProps
     }
 
     /// Creates options whose query function is `.skip` (W2-03): only cached pages are shown.
@@ -156,19 +160,25 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
     }
 
     /// The equivalent plain query options (usable with `fetchQuery`, `prefetchQuery`, `getQueryData`).
-    public var queryOptions: QueryOptions<InfiniteData<Page, Param>> {
+    public var queryOptions: QueryOptions<InfiniteData<Page, Param>> { queryOptions(pages: nil) }
+
+    /// The equivalent plain query options whose fetches load `pages` pages (W3-10): the first page and then
+    /// next pages until there are `pages` or `getNextPageParam` returns nil. `nil` = as many as are cached
+    /// (at least one).
+    public func queryOptions(pages: Int?) -> QueryOptions<InfiniteData<Page, Param>> {
         var options = QueryOptions<InfiniteData<Page, Param>>(
             queryKey: queryKey, enabled: enabled, staleTime: staleTime, gcTime: gcTime, retry: retry,
             retryDelay: retryDelay, refetchOnMount: refetchOnMount, refetchOnFocus: refetchOnFocus,
             refetchOnReconnect: refetchOnReconnect, refetchInterval: refetchInterval, networkMode: networkMode,
             placeholderData: placeholderData, cancelOnUnsubscribe: cancelOnUnsubscribe,
-            refetchIntervalInBackground: refetchIntervalInBackground, retryOnMount: retryOnMount, meta: meta
+            refetchIntervalInBackground: refetchIntervalInBackground, retryOnMount: retryOnMount, meta: meta,
+            notifyOnChangeProps: notifyOnChangeProps
         )
         options.isSkipped = isSkipped
         guard !isSkipped else { return options }
         options.fetchBehavior = Self.behavior(
             queryFn: queryFn, initialPageParam: initialPageParam, getNext: getNextPageParam,
-            getPrevious: getPreviousPageParam, maxPages: maxPages
+            getPrevious: getPreviousPageParam, maxPages: maxPages, pages: pages
         )
         return options
     }
@@ -190,7 +200,8 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
         initialPageParam: Param,
         getNext: @escaping NextParam,
         getPrevious: PreviousParam?,
-        maxPages: Int?
+        maxPages: Int?,
+        pages pageCount: Int?
     ) -> @Sendable (FetchContext<InfiniteData<Page, Param>>) async throws -> InfiniteData<Page, Param> {
         { context in
             let key = context.queryKey
@@ -199,10 +210,27 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
             func fetchPage(_ param: Param, _ direction: FetchDirection) async throws -> Page {
                 try await queryFn(.init(queryKey: key, pageParam: param, direction: direction, client: client, meta: meta))
             }
+            /// Loads from `firstParam` forward until `count` pages or a nil next param (W3-10, B35).
+            func fetchAll(from firstParam: Param, count: Int) async throws -> InfiniteData<Page, Param> {
+                var pages: [Page] = []
+                var params: [Param] = []
+                var param = firstParam
+                for index in 0..<max(count, 1) {
+                    try Task.checkCancellation()
+                    if index > 0 {
+                        guard let next = getNext(pages[pages.count - 1], pages, params[params.count - 1], params) else {
+                            break
+                        }
+                        param = next
+                    }
+                    pages.append(try await fetchPage(param, .forward))
+                    params.append(param)
+                }
+                return InfiniteData(pages: pages, pageParams: params)
+            }
             guard let old = context.data, let firstPage = old.pages.first, let lastPage = old.pages.last,
                   let firstParam = old.pageParams.first, let lastParam = old.pageParams.last else {
-                let page = try await fetchPage(initialPageParam, .forward)
-                return InfiniteData(pages: [page], pageParams: [initialPageParam])
+                return try await fetchAll(from: initialPageParam, count: pageCount ?? 1)
             }
             switch context.direction {
             case .forward:
@@ -228,21 +256,7 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
                 }
                 return InfiniteData(pages: pages, pageParams: params)
             case nil:
-                var pages: [Page] = []
-                var params: [Param] = []
-                var param = firstParam
-                for index in 0..<old.pages.count {
-                    try Task.checkCancellation()
-                    if index > 0 {
-                        guard let next = getNext(pages[pages.count - 1], pages, params[params.count - 1], params) else {
-                            break
-                        }
-                        param = next
-                    }
-                    pages.append(try await fetchPage(param, .forward))
-                    params.append(param)
-                }
-                return InfiniteData(pages: pages, pageParams: params)
+                return try await fetchAll(from: firstParam, count: pageCount ?? old.pages.count)
             }
         }
     }
@@ -304,14 +318,7 @@ public final class InfiniteQueryObserver<Page: Sendable, Param: Sendable> {
 
     /// The current result (observable through the base observer).
     public var result: InfiniteQueryResult<Page, Param> {
-        let base = self.base.result
-        return InfiniteQueryResult(
-            base: base,
-            hasNextPage: options.hasNextPage(base.isPlaceholderData ? nil : base.data),
-            hasPreviousPage: options.hasPreviousPage(base.isPlaceholderData ? nil : base.data),
-            fetchNext: { [weak self] in await self?.fetchNextPage() },
-            fetchPrevious: { [weak self] in await self?.fetchPreviousPage() }
-        )
+        wrap(base.result, options: options)
     }
 
     /// Starts watching; `listener` gets every new result. The subscription keeps this observer alive.
@@ -340,6 +347,28 @@ public final class InfiniteQueryObserver<Page: Sendable, Param: Sendable> {
     /// Refetches every loaded page in order (B35).
     public func refetch(cancelRefetch: Bool = true) async {
         await base.refetch(cancelRefetch: cancelRefetch)
+    }
+
+    /// W3-13: the result `options` would give now, without subscribing (the first frame of a screen).
+    public func getOptimisticResult(_ options: InfiniteQueryOptions<Page, Param>) -> InfiniteQueryResult<Page, Param> {
+        wrap(base.getOptimisticResult(options.queryOptions), options: options)
+    }
+
+    /// W3-13: fetches with `options` (even if the cached query was re-created) and returns the result.
+    public func fetchOptimistic(_ options: InfiniteQueryOptions<Page, Param>) async throws -> InfiniteQueryResult<Page, Param> {
+        wrap(try await base.fetchOptimistic(options.queryOptions), options: options)
+    }
+
+    private func wrap(
+        _ base: QueryResult<InfiniteData<Page, Param>>, options: InfiniteQueryOptions<Page, Param>
+    ) -> InfiniteQueryResult<Page, Param> {
+        InfiniteQueryResult(
+            base: base,
+            hasNextPage: options.hasNextPage(base.isPlaceholderData ? nil : base.data),
+            hasPreviousPage: options.hasPreviousPage(base.isPlaceholderData ? nil : base.data),
+            fetchNext: { [weak self] in await self?.fetchNextPage() },
+            fetchPrevious: { [weak self] in await self?.fetchPreviousPage() }
+        )
     }
 
     private func fetchPage(_ direction: FetchDirection) async {

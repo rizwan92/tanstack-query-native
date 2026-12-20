@@ -164,8 +164,8 @@ class SettledDetails2Test {
         val focus = FocusManager()
         var calls = 0
         val listener: (Boolean) -> Unit = { calls++ }
-        val first = focus.addListener(listener)
-        focus.addListener(listener)
+        val first = focus.subscribe(listener)
+        focus.subscribe(listener)
         focus.setFocused(false)
         assertEquals(1, calls)
         first.dispose()
