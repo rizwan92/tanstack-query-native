@@ -21,9 +21,9 @@ public class Query<T : Any> internal constructor(
     /** The cache id of this entry, from `queryKeyHashFn` (default [hashQueryKey]) (W2-14). */
     public val queryHash: String = options.queryHash
 
-    private class FetchRun<T>(val deferred: CompletableDeferred<T>, val cancelOnUnsubscribe: Boolean) {
+    private class FetchRun<T>(val deferred: CompletableDeferred<T>, val cancelOnUnsubscribe: Boolean, owner: Query<*>) {
         lateinit var job: Job
-        val scratch = FetchScratch()
+        val scratch = FetchScratch(owner)
 
         /** D20: the last observer left; no further retry starts. A joining caller clears it again (D31). */
         @Volatile
@@ -154,6 +154,17 @@ public class Query<T : Any> internal constructor(
         true
     }
 
+    /**
+     * W6-01: applies [reducer] only while the fetch that owns [scratch] is the current one, so a cancelled or
+     * replaced stream never writes. Returns false when that fetch is no longer current.
+     */
+    internal fun updateIfCurrent(scratch: FetchScratch, action: QueryAction, reducer: (QueryState<T>) -> QueryState<T>): Boolean =
+        write(action) {
+            if (current?.scratch !== scratch) return@write false
+            mutableState.value = reducer(mutableState.value)
+            true
+        }
+
     // ---- observers and garbage collection ----
 
     internal fun addObserver(observer: QueryObserver<T, *>, newOptions: ResolvedQueryOptions<T>) {
@@ -234,7 +245,7 @@ public class Query<T : Any> internal constructor(
                 error = if (prev.data == null) null else prev.error,
                 status = if (prev.data == null) QueryStatus.Pending else prev.status,
             )
-            val run = FetchRun(deferred, opts.cancelOnUnsubscribe)
+            val run = FetchRun(deferred, opts.cancelOnUnsubscribe, this)
             val job = client.scope.launch(start = CoroutineStart.LAZY) { execute(gen, opts, direction, run) }
             run.job = job
             current = run
