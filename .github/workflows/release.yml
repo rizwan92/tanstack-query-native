@@ -76,8 +76,8 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          prerelease=""
-          case "$VERSION" in *-*) prerelease="--prerelease" ;; esac
+          # Every version is a normal release marked latest, so the repository page shows it; the version name
+          # (-alphaNN, 0.x) already says the API may change. GitHub never shows a pre-release there.
           gh release create "v$VERSION" --target "$GITHUB_SHA" --title "v$VERSION" \
-            --notes-file release-notes.md $prerelease \
+            --notes-file release-notes.md --latest \
             kotlin/query-core/build/libs/*.jar kotlin/query-compose/build/outputs/aar/*-release.aar

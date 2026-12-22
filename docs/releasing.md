@@ -5,7 +5,8 @@ A release is one push to `main` that changes the version. Everything else is aut
 ## Every release
 
 1. Set the new version in `kotlin/gradle.properties` (`version=0.1.0-alpha04`). Use [Semantic Versioning](https://semver.org):
-   `0.x` until the API is stable; a `-alphaNN` / `-betaNN` suffix marks a pre-release.
+   `0.x` until the API is stable; a `-alphaNN` / `-betaNN` suffix marks a pre-release. The GitHub Release is still a
+   normal release marked latest, so the repository page shows it.
 2. Add a `## 0.1.0-alpha04` section at the top of `CHANGELOG.md` saying what changed.
 3. Push both in the same push to `main`.
 
