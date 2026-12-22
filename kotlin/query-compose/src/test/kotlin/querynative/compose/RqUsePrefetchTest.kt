@@ -34,7 +34,9 @@ class RqUsePrefetchTest {
     /** Fills the cache before the first frame, as `queryClient.query(...)` does in TanStack. */
     private fun warm(client: QueryClient, block: suspend () -> Unit, ms: Long) {
         client.scope.launch { block() }
-        env.advance(ms)
+        // Virtual time only: nothing is composed yet, and the rule's waitForIdle with no content waits ~2 s each call.
+        env.scheduler.advanceTimeBy(ms)
+        env.scheduler.runCurrent()
     }
 
     // TanStack: should prefetch query if query state does not exist
