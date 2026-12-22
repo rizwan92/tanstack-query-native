@@ -3,6 +3,15 @@
 Versions follow [Semantic Versioning](https://semver.org). Until 1.0 every release is `0.x` and may change the API.
 Kotlin artifacts and the Swift package share one version; each release is a git tag `v<version>`.
 
+## 0.1.0-alpha05
+
+Found while checking Atra's caching on devices.
+
+- **Swift:** `InfiniteQueryResult` names its main members (`data`, `error`, `status`, `fetchStatus`,
+  `dataUpdatedAt`, `isStale`, `isPending`, `isSuccess`, `isError`, `isFetching`, `isLoading`, `isRefetching`).
+  They now resolve inside extensions and closures too, where Swift skips dynamic member lookup, so apps no longer
+  need `base.data`.
+
 ## 0.1.0-alpha04
 
 Found while moving Atra's map discovery onto the library.

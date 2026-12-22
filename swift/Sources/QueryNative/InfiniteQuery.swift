@@ -283,6 +283,34 @@ public struct InfiniteQueryResult<Page: Sendable, Param: Sendable>: Sendable {
         base[keyPath: keyPath]
     }
 
+    // Named members, so `data`, `status`, … also resolve without `self.` (inside an extension or a closure),
+    // where Swift does not apply dynamic member lookup. Everything else still comes through `base`.
+
+    /// The loaded pages and their params; nil until the first page.
+    public var data: InfiniteData<Page, Param>? { base.data }
+    /// The last error, or nil.
+    public var error: (any Error)? { base.error }
+    /// Pending, error or success.
+    public var status: QueryStatus { base.status }
+    /// Fetching, paused or idle.
+    public var fetchStatus: FetchStatus { base.fetchStatus }
+    /// Clock time (ms) of the last data write.
+    public var dataUpdatedAt: Int64 { base.dataUpdatedAt }
+    /// True when the data is stale.
+    public var isStale: Bool { base.isStale }
+    /// True when no data has loaded yet.
+    public var isPending: Bool { base.isPending }
+    /// True when the last fetch succeeded.
+    public var isSuccess: Bool { base.isSuccess }
+    /// True when the last fetch failed.
+    public var isError: Bool { base.isError }
+    /// True while any fetch runs.
+    public var isFetching: Bool { base.isFetching }
+    /// True while the first load runs.
+    public var isLoading: Bool { base.isLoading }
+    /// True while a fetch runs with data already shown.
+    public var isRefetching: Bool { base.isRefetching }
+
     /// True while the next page is loading.
     public var isFetchingNextPage: Bool { base.isFetching && base.fetchDirection == .forward }
     /// True while the previous page is loading.
