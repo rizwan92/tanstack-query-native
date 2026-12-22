@@ -3,6 +3,13 @@
 Versions follow [Semantic Versioning](https://semver.org). Until 1.0 every release is `0.x` and may change the API.
 Kotlin artifacts and the Swift package share one version; each release is a git tag `v<version>`.
 
+## 0.1.0-alpha04
+
+Found while moving Atra's map discovery onto the library.
+
+- **Swift parity:** `setQueryData` and `setQueriesData` take `updatedAt:` (clock milliseconds), as Kotlin already
+  did. A copy restored from disk keeps its own fetch time, so `staleTime` decides whether it refetches.
+
 ## 0.1.0-alpha03
 
 First release shipped by the release pipeline.

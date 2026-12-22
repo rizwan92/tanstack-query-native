@@ -325,24 +325,26 @@ public final class QueryClient {
         queryCache.query(key, as: T.self)?.state
     }
 
-    /// Writes data now (creates the query if missing). The updater gets the old data;
+    /// Writes data (creates the query if missing). The updater gets the old data;
     /// returning nil leaves the query unchanged (B25). Returns the new data.
+    /// `updatedAt` (clock ms) is when the data was fetched, for a copy restored from disk; default: now.
     @discardableResult
     public func setQueryData<T: Sendable>(
         _ key: QueryKey,
         as type: T.Type = T.self,
+        updatedAt: Int64? = nil,
         updater: (T?) -> T?
     ) -> T? {
         let existing = queryCache.query(key, as: T.self)
         guard let newData = updater(existing?.state.data) else { return nil }
         let query = existing ?? queryCache.build(resolve(QueryOptions<T>(queryKey: key)))
-        query.setData(newData)
+        query.setData(newData, updatedAt: updatedAt)
         return newData
     }
 
-    /// Writes `data` now (creates the query if missing).
-    public func setQueryData<T: Sendable>(_ key: QueryKey, _ data: T) {
-        setQueryData(key, as: T.self) { _ in data }
+    /// Writes `data` (creates the query if missing); `updatedAt` as above.
+    public func setQueryData<T: Sendable>(_ key: QueryKey, _ data: T, updatedAt: Int64? = nil) {
+        setQueryData(key, as: T.self, updatedAt: updatedAt) { _ in data }
     }
 
     /// W3-07: the key and data of every matching query with data type `T`, oldest first (queries of other data
@@ -359,13 +361,13 @@ public final class QueryClient {
     /// unchanged) and returns each key with its new data. Never creates queries.
     @discardableResult
     public func setQueriesData<T: Sendable>(
-        _ filters: QueryFilters, as type: T.Type = T.self, updater: (T?) -> T?
+        _ filters: QueryFilters, as type: T.Type = T.self, updatedAt: Int64? = nil, updater: (T?) -> T?
     ) -> [(queryKey: QueryKey, data: T?)] {
         let matching = queryCache.findAllManaged(filters).compactMap { $0 as? CachedQuery<T> }
         return notifyManager.batch {
             matching.map { query in
                 guard let data = updater(query.state.data) else { return (query.queryKey, nil) }
-                query.setData(data)
+                query.setData(data, updatedAt: updatedAt)
                 return (query.queryKey, data)
             }
         }

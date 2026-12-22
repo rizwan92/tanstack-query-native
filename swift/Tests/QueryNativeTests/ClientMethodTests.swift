@@ -14,6 +14,29 @@ final class ClientMethodTests: XCTestCase {
         XCTAssertNil(env.client.getQueryData(["n"], as: String.self), "another type reads nil")
     }
 
+    func test_B25_setQueryDataKeepsAGivenFetchTime() async throws {
+        let env = TestEnv()
+        await env.advance(60_000)
+        let fetched = env.clock.now() - 45_000
+        env.client.setQueryData(["kept"], 7, updatedAt: fetched)
+        XCTAssertEqual(env.client.getQueryState(["kept"], as: Int.self)?.dataUpdatedAt, fetched)
+
+        // The copy is judged by its own fetch time: 45 s old is stale for a 30 s staleTime, 5 s old is fresh.
+        let counter = Counter()
+        let options = countingOptions(["kept"], counter: counter, staleTime: .milliseconds(30_000)) { _ in 8 }
+        let refetched = try await env.client.fetchQuery(options)
+        XCTAssertEqual(refetched, 8)
+        XCTAssertEqual(counter.value, 1)
+
+        env.client.setQueryData(["kept"], 7, updatedAt: env.clock.now() - 5_000)
+        let reused = try await env.client.fetchQuery(options)
+        XCTAssertEqual(reused, 7, "a recent kept copy is fresh")
+        XCTAssertEqual(counter.value, 1)
+
+        env.client.setQueriesData(QueryFilters(queryKey: ["kept"]), as: Int.self, updatedAt: env.clock.now() - 5_000) { _ in 9 }
+        XCTAssertEqual(env.client.getQueryState(["kept"], as: Int.self)?.dataUpdatedAt, env.clock.now() - 5_000)
+    }
+
     func test_B25_setQueryDataWritesNow() async {
         let env = TestEnv()
         env.client.setQueryData(["n"], as: Int.self) { old in
