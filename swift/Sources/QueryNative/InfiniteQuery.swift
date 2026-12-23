@@ -34,9 +34,10 @@ public struct InfiniteQueryFunctionContext<Param: Sendable>: Sendable {
 
 /// Options for a paged ("load more") query.
 public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
-    /// Computes the param after `lastPage`; `nil` = no next page.
+    /// Computes the param after `lastPage`; `nil` = no next page. When `Param` is itself optional (a cursor `String?`),
+    /// a nil cursor also means no next page, as TanStack's `null` does (B27).
     public typealias NextParam = @Sendable (_ lastPage: Page, _ allPages: [Page], _ lastPageParam: Param, _ allPageParams: [Param]) -> Param?
-    /// Computes the param before `firstPage`; `nil` = no previous page.
+    /// Computes the param before `firstPage`; `nil` = no previous page (or a nil cursor, B27).
     public typealias PreviousParam = @Sendable (_ firstPage: Page, _ allPages: [Page], _ firstPageParam: Param, _ allPageParams: [Param]) -> Param?
     /// A value or a function of the query (W2-02).
     public typealias Option<Value: Sendable> = QueryOptionValue<Value, CachedQuery<InfiniteData<Page, Param>>>
@@ -181,22 +182,34 @@ public struct InfiniteQueryOptions<Page: Sendable, Param: Sendable>: Sendable {
         options.isSkipped = isSkipped
         guard !isSkipped else { return options }
         options.fetchBehavior = Self.behavior(
-            queryFn: queryFn, initialPageParam: initialPageParam, getNext: getNextPageParam,
-            getPrevious: getPreviousPageParam, maxPages: maxPages, pages: pages
+            queryFn: queryFn, initialPageParam: initialPageParam, getNext: nextParam,
+            getPrevious: previousParam, maxPages: maxPages, pages: pages
         )
         return options
     }
 
     func hasNextPage(_ data: InfiniteData<Page, Param>?) -> Bool {
         guard let data, let last = data.pages.last, let param = data.pageParams.last else { return false }
-        return getNextPageParam(last, data.pages, param, data.pageParams) != nil
+        return nextParam(last, data.pages, param, data.pageParams) != nil
     }
 
     func hasPreviousPage(_ data: InfiniteData<Page, Param>?) -> Bool {
-        guard let data, let getPreviousPageParam, let first = data.pages.first, let param = data.pageParams.first else {
+        guard let data, let previousParam, let first = data.pages.first, let param = data.pageParams.first else {
             return false
         }
-        return getPreviousPageParam(first, data.pages, param, data.pageParams) != nil
+        return previousParam(first, data.pages, param, data.pageParams) != nil
+    }
+
+    /// `getNextPageParam` with a nil cursor read as no page (B27).
+    var nextParam: NextParam {
+        let next = getNextPageParam
+        return { noPageIfNil(next($0, $1, $2, $3)) }
+    }
+
+    /// `getPreviousPageParam` with a nil cursor read as no page (B27).
+    var previousParam: PreviousParam? {
+        guard let previous = getPreviousPageParam else { return nil }
+        return { noPageIfNil(previous($0, $1, $2, $3)) }
     }
 
     private static func behavior(
@@ -408,4 +421,18 @@ public final class InfiniteQueryObserver<Page: Sendable, Param: Sendable> {
         let task = base.fetch(direction: direction, cancelRefetch: false)
         _ = try? await task.value
     }
+}
+
+/// An `Optional`, seen without its wrapped type (B27).
+private protocol OptionalParam { var isNilParam: Bool { get } }
+
+extension Optional: OptionalParam {
+    fileprivate var isNilParam: Bool { if case .none = self { true } else { false } }
+}
+
+/// `nil` when the param is missing or is itself a nil optional (a nil cursor): TanStack's "no page" (B27).
+private func noPageIfNil<Param>(_ param: Param?) -> Param? {
+    guard let param else { return nil }
+    if let optional = param as? any OptionalParam, optional.isNilParam { return nil }
+    return param
 }

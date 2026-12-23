@@ -3,6 +3,15 @@
 Versions follow [Semantic Versioning](https://semver.org). Until 1.0 every release is `0.x` and may change the API.
 Kotlin artifacts and the Swift package share one version; each release is a git tag `v<version>`.
 
+## 0.1.0-alpha06
+
+Found while checking Atra's cache journeys on an iPhone.
+
+- **Swift fix:** with an optional page param (a cursor `String?`), `getNextPageParam: { last, _, _, _ in
+  last.nextCursor }` returned `.some(nil)` at the end, which counted as a next page. `hasNextPage` stayed true and
+  `fetchNextPage` and refetches loaded the first page again. A nil cursor now means no page, as TanStack's `null`
+  does; the same for `getPreviousPageParam`. Kotlin's nullable params were already right.
+
 ## 0.1.0-alpha05
 
 Found while checking Atra's caching on devices.
